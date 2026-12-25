@@ -55,6 +55,23 @@ func (e *Enquire) SetQuery(q *Query) error {
 	return nil
 }
 
+// SetSortByValue replaces relevance ranking with value-slot ordering.
+// reverse=true gives descending order (largest serialised value first).
+// Values should be sortable_serialise-encoded (see SortableSerialise).
+func (e *Enquire) SetSortByValue(slot ValueSlot, reverse bool) error {
+	if e.closed {
+		return ErrClosed
+	}
+	r := C.int(0)
+	if reverse {
+		r = 1
+	}
+	if C.gx_enq_set_sort_by_value(e.h, C.uint(slot), r) != 0 {
+		return lastError()
+	}
+	return nil
+}
+
 // GetMSet executes the current query and returns up to maxItems results
 // starting at position first (0-based), ranked by relevance.  Pass checkAtLeast
 // semantics later; this binding exposes the simple two-argument form.
@@ -108,6 +125,16 @@ func (m *MSet) Len() int {
 		m.size = uint(C.gx_mset_size(m.h))
 	}
 	return int(m.size)
+}
+
+// GetMatchesEstimated returns Xapian::MSet::get_matches_estimated() — the
+// estimated total number of documents matching the query, which can exceed
+// Len() (the number of items actually fetched in this MSet).
+func (m *MSet) GetMatchesEstimated() uint {
+	if m.closed {
+		return 0
+	}
+	return uint(C.gx_mset_get_matches_estimated(m.h))
 }
 
 // Item returns the lightweight summary (id + weight) of result i.

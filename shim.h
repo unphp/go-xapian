@@ -74,18 +74,31 @@ void *gx_qp_parse(void *qp, const char *query_string, unsigned flags,
                   const char *default_prefix);
 void gx_query_free(void *q);
 
+/* Combine two heap Query objects with Xapian::Query::op (e.g. OP_AND=0,
+ * OP_OR=1, OP_AND_NOT=2).  Returns a new heap Query; inputs are untouched. */
+void *gx_query_combine(int op, void *a, void *b);
+
 /* Registers a field prefix so that "field:word" query strings map onto
  * terms indexed with the same prefix via TermGenerator. */
 int gx_qp_add_prefix(void *qp, const char *field, const char *prefix);
+
+/* Query-side stemming (mirrors the PHP SWIG XapianQueryParser usage).
+ * strategy: Xapian::QueryParser::stem_strategy (STEM_SOME=1). */
+int gx_qp_set_stemmer(void *qp, void *stem);
+int gx_qp_set_stemming_strategy(void *qp, int strategy);
 
 /* --- Enquire / MSet --------------------------------------------------- */
 void *gx_enq_new(void *db);
 void gx_enq_free(void *enq);
 int gx_enq_set_query(void *enq, void *query);
+int gx_enq_set_sort_by_value(void *enq, unsigned slot, int reverse);
 /* Returns a heap MSet (at most maxitems results starting at first). */
 void *gx_enq_get_mset(void *enq, unsigned first, unsigned maxitems);
 void gx_mset_free(void *ms);
 unsigned gx_mset_size(void *ms);
+/* Estimated total matches (Xapian::MSet::get_matches_estimated()) — this is
+ * what the PHP code used for both count() and total_num, NOT size(). */
+unsigned gx_mset_get_matches_estimated(void *ms);
 unsigned gx_mset_docid(void *ms, unsigned i);        /* 0 on error / invalid slot */
 double gx_mset_weight(void *ms, unsigned i);
 /* Heap Document copy of the i-th result (owns its data/terms/values). */

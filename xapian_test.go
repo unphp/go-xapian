@@ -3,6 +3,7 @@ package xapian
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -550,5 +551,108 @@ func TestDocumentValueReaders(t *testing.T) {
 	v2, err := gotDoc.Value(2) // unset slot → empty, no error (2.x semantics)
 	if err != nil || v2 != "" {
 		t.Fatalf("unset slot 2 = (%q, %v), want (\"\", nil)", v2, err)
+	}
+}
+
+func TestQueryCombineSortByValueAndEstimated(t *testing.T) {
+	dir := t.TempDir()
+	db, _ := OpenWritable(filepath.Join(dir, "q.db"))
+	defer db.Close()
+	stem, err := NewStem("english")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stem.Close()
+	tg, err := NewTermGenerator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tg.Close()
+	tg.SetStemmer(stem)
+	// doc data = 10/20/30, value slot 1 = sortable sale_num 10/50/30
+	for _, spec := range []struct {
+		id, word string
+		sale     float64
+	}{
+		{"10", "alpha", 10},
+		{"20", "beta", 50},
+		{"30", "gamma", 30},
+	} {
+		doc, _ := NewDocument()
+		doc.SetData(spec.id)
+		doc.AddTerm("id_"+spec.id, 1)
+		tg.SetDocument(doc)
+		tg.IndexText(spec.word, 1)
+		blob, _ := SortableSerialise(spec.sale)
+		doc.AddValue(1, string(blob))
+		db.AddDocument(doc)
+		doc.Close()
+	}
+	db.Commit()
+
+	qp, _ := NewQueryParser()
+	defer qp.Close()
+	qp.SetDatabase(db)
+	if err := qp.SetStemmer(stem); err != nil {
+		t.Fatalf("SetStemmer: %v", err)
+	}
+	if err := qp.SetStemmingStrategy(StemSome); err != nil {
+		t.Fatalf("SetStemmingStrategy: %v", err)
+	}
+	qa, _ := qp.Parse("alpha", 0)
+	defer qa.Close()
+	qb, _ := qp.Parse("beta", 0)
+	defer qb.Close()
+	q, err := CombineQuery(OpOr, qa, qb)
+	if err != nil {
+		t.Fatalf("CombineQuery: %v", err)
+	}
+	defer q.Close()
+
+	enq, _ := NewEnquire(db)
+	defer enq.Close()
+	enq.SetQuery(q)
+	if err := enq.SetSortByValue(1, true); err != nil { // descending sale_num
+		t.Fatalf("SetSortByValue: %v", err)
+	}
+	ms, err := enq.GetMSet(0, 10)
+	if err != nil {
+		t.Fatalf("GetMSet: %v", err)
+	}
+	defer ms.Close()
+	if got := ms.GetMatchesEstimated(); got != 2 {
+		t.Fatalf("GetMatchesEstimated = %d, want 2", got)
+	}
+	datas := []string{}
+	for i := 0; i < ms.Len(); i++ {
+		d, err := ms.Document(i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _ := d.Data()
+		datas = append(datas, s)
+		d.Close()
+	}
+	if strings.Join(datas, ",") != "20,10" {
+		t.Fatalf("desc sort order = %v, want [20 10]", datas)
+	}
+	ms.Close()
+	if err := enq.SetSortByValue(1, false); err != nil {
+		t.Fatal(err)
+	}
+	ms2, err := enq.GetMSet(0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ms2.Close()
+	datas = datas[:0]
+	for i := 0; i < ms2.Len(); i++ {
+		d, _ := ms2.Document(i)
+		s, _ := d.Data()
+		datas = append(datas, s)
+		d.Close()
+	}
+	if strings.Join(datas, ",") != "10,20" {
+		t.Fatalf("asc sort order = %v, want [10 20]", datas)
 	}
 }

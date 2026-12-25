@@ -256,6 +256,21 @@ int gx_qp_add_prefix(void *qp, const char *field, const char *prefix) {
     } GX_CATCH(-1)
 }
 
+int gx_qp_set_stemmer(void *qp, void *stem) {
+    try {
+        static_cast<Xapian::QueryParser *>(qp)->set_stemmer(*static_cast<Xapian::Stem *>(stem));
+        return 0;
+    } GX_CATCH(-1)
+}
+
+int gx_qp_set_stemming_strategy(void *qp, int strategy) {
+    try {
+        static_cast<Xapian::QueryParser *>(qp)->set_stemming_strategy(
+            static_cast<Xapian::QueryParser::stem_strategy>(strategy));
+        return 0;
+    } GX_CATCH(-1)
+}
+
 void *gx_qp_parse(void *qp, const char *query_string, unsigned flags,
                   const char *default_prefix) {
     try {
@@ -269,6 +284,14 @@ void *gx_qp_parse(void *qp, const char *query_string, unsigned flags,
 
 void gx_query_free(void *q) {
     if (q) delete static_cast<Xapian::Query *>(q);
+}
+
+void *gx_query_combine(int op, void *a, void *b) {
+    try {
+        return new Xapian::Query(static_cast<Xapian::Query::op>(op),
+                                 *static_cast<Xapian::Query *>(a),
+                                 *static_cast<Xapian::Query *>(b));
+    } GX_CATCH(NULL)
 }
 
 void *gx_enq_new(void *db) {
@@ -288,6 +311,14 @@ int gx_enq_set_query(void *enq, void *query) {
     } GX_CATCH(-1)
 }
 
+int gx_enq_set_sort_by_value(void *enq, unsigned slot, int reverse) {
+    try {
+        static_cast<Xapian::Enquire *>(enq)->set_sort_by_value(
+            static_cast<Xapian::valueno>(slot), reverse != 0);
+        return 0;
+    } GX_CATCH(-1)
+}
+
 void *gx_enq_get_mset(void *enq, unsigned first, unsigned maxitems) {
     try {
         Xapian::MSet ms = static_cast<Xapian::Enquire *>(enq)->get_mset(
@@ -303,6 +334,12 @@ void gx_mset_free(void *ms) {
 unsigned gx_mset_size(void *ms) {
     try {
         return static_cast<unsigned>(static_cast<Xapian::MSet *>(ms)->size());
+    } GX_CATCH(0)
+}
+
+unsigned gx_mset_get_matches_estimated(void *ms) {
+    try {
+        return static_cast<unsigned>(static_cast<Xapian::MSet *>(ms)->get_matches_estimated());
     } GX_CATCH(0)
 }
 

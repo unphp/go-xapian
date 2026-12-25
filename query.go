@@ -150,6 +150,54 @@ func (qp *QueryParser) AddPrefix(field, prefix string) error {
 	return nil
 }
 
+// SetStemmer attaches a stemmer to the query parser (Xapian::QueryParser::set_stemmer).
+func (qp *QueryParser) SetStemmer(s *Stem) error {
+	if qp.closed {
+		return ErrClosed
+	}
+	if C.gx_qp_set_stemmer(qp.h, s.h) != 0 {
+		return lastError()
+	}
+	return nil
+}
+
+// StemmingStrategy values mirror Xapian::QueryParser::stem_strategy.
+type StemmingStrategy int
+
+const (
+	StemNone        StemmingStrategy = 0
+	StemSome        StemmingStrategy = 1 // Xapian's default (STEM_SOME)
+	StemAll         StemmingStrategy = 2
+	StemAllZ        StemmingStrategy = 3
+	StemSomeFullPos StemmingStrategy = 4
+)
+
+// SetStemmingStrategy controls which parsed terms are stemmed.
+func (qp *QueryParser) SetStemmingStrategy(s StemmingStrategy) error {
+	if qp.closed {
+		return ErrClosed
+	}
+	if C.gx_qp_set_stemming_strategy(qp.h, C.int(s)) != 0 {
+		return lastError()
+	}
+	return nil
+}
+
+// CombineQuery builds a composite query from two subqueries using op
+// (e.g. OpAnd, OpOr, OpAndNot), mirroring Xapian::Query(op, a, b).
+func CombineQuery(op QueryOp, a, b *Query) (*Query, error) {
+	if a == nil || b == nil || a.closed || b.closed {
+		return nil, ErrClosed
+	}
+	h := C.gx_query_combine(C.int(op), a.h, b.h)
+	if h == nil {
+		return nil, lastError()
+	}
+	q := &Query{h: h}
+	runtime.SetFinalizer(q, (*Query).Close)
+	return q, nil
+}
+
 // Parse converts a query string.  With no flags argument it uses Xapian's
 // FlagDefault; pass e.g. FlagBoolean|FlagWildcard to override.  Malformed
 // input under strict flags yields an error rather than a partial Query.
