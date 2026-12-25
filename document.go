@@ -133,3 +133,28 @@ func (d *Document) DocID() uint {
 	}
 	return uint(C.gx_doc_get_docid(d.h))
 }
+
+// ValuesCount returns Xapian::Document::values_count(): the number of value
+// slots actually SET in this document (Xapian counts used slots, not the
+// highest index — setting only slot 3 yields a count of 1).
+func (d *Document) ValuesCount() uint32 {
+	if d.closed {
+		return 0
+	}
+	return uint32(C.gx_doc_values_count(d.h))
+}
+
+// Value returns the raw bytes stored in slot.  Unset slots yield an empty
+// string without error (Xapian 2.x get_value semantics — it does not throw).
+func (d *Document) Value(slot ValueSlot) (string, error) {
+	if d.closed {
+		return "", ErrClosed
+	}
+	var n C.ulong
+	p := C.gx_doc_get_value_copy(d.h, C.uint(slot), &n)
+	if p == nil {
+		return "", lastError()
+	}
+	defer C.gx_mem_free(unsafe.Pointer(p))
+	return string(unsafe.Slice((*byte)(unsafe.Pointer(p)), uint(n))), nil
+}

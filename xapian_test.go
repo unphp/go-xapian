@@ -507,3 +507,48 @@ func TestSortableCodecs(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentValueReaders(t *testing.T) {
+	db, _ := OpenWritable(filepath.Join(t.TempDir(), "vals.db"))
+	defer db.Close()
+	blob, err := SortableSerialise(89.9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := mustDoc(t, "payload", []string{"alpha"})
+	if err := doc.AddValue(3, string(blob)); err != nil {
+		t.Fatalf("AddValue: %v", err)
+	}
+	if err := doc.AddValue(1, "plain-text-value"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := db.AddDocument(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Close()
+	db.Commit()
+	gotDoc, err := db.GetDocument(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gotDoc.Close()
+	if gotDoc.ValuesCount() != 2 {
+		t.Fatalf("ValuesCount = %d, want 2 (slots 1 and 3 are the used ones)", gotDoc.ValuesCount())
+	}
+	v3, err := gotDoc.Value(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SortableUnserialise([]byte(v3)) != 89.9 {
+		t.Fatalf("slot 3 roundtrip = %v", SortableUnserialise([]byte(v3)))
+	}
+	v1, _ := gotDoc.Value(1)
+	if v1 != "plain-text-value" {
+		t.Fatalf("slot 1 = %q", v1)
+	}
+	v2, err := gotDoc.Value(2) // unset slot → empty, no error (2.x semantics)
+	if err != nil || v2 != "" {
+		t.Fatalf("unset slot 2 = (%q, %v), want (\"\", nil)", v2, err)
+	}
+}

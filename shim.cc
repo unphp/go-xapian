@@ -403,4 +403,25 @@ double gx_sortable_unserialise(const char *data, unsigned long len) {
     } GX_CATCH(0.0)
 }
 
+unsigned gx_doc_values_count(void *doc) {
+    try {
+        return static_cast<unsigned>(static_cast<Xapian::Document *>(doc)->values_count());
+    } GX_CATCH(0)
+}
+
+char *gx_doc_get_value_copy(void *doc, unsigned slot, unsigned long *out_len) {
+    try {
+        std::string s = static_cast<Xapian::Document *>(doc)->get_value(static_cast<Xapian::valueno>(slot));
+        if (out_len) *out_len = static_cast<unsigned long>(s.size());
+        char *buf = static_cast<char *>(std::malloc(s.size() + 1));
+        if (!buf) {
+            set_error("BadAlloc", "out of memory");
+            return NULL;
+        }
+        std::memcpy(buf, s.data(), s.size());
+        buf[s.size()] = '\0';
+        return buf;
+    } GX_CATCH(NULL)
+}
+
 } /* extern "C" */

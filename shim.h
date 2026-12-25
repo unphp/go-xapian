@@ -59,6 +59,11 @@ unsigned gx_doc_get_docid(void *doc);                /* 0 when not from a db / e
  * NULL is returned only on allocation failure (data itself may be empty). */
 char *gx_doc_get_data_copy(void *doc, unsigned long *out_len);
 
+unsigned gx_doc_values_count(void *doc);                 /* Xapian::Document::values_count() */
+/* Heap copy of the value bytes stored in slot ('' when unset — get_value does
+ * not throw).  Free with gx_mem_free(). NULL only on internal failure. */
+char *gx_doc_get_value_copy(void *doc, unsigned slot, unsigned long *out_len);
+
 /* --- Query / QueryParser --------------------------------------------- */
 void *gx_qp_new(void);
 void gx_qp_free(void *qp);
