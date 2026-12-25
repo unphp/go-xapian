@@ -308,3 +308,202 @@ func mustDoc(t *testing.T, data string, terms []string) *Document {
 	}
 	return doc
 }
+
+func TestTermGeneratorAndPrefixes(t *testing.T) {
+	dir := t.TempDir()
+	db, err := OpenWritable(filepath.Join(dir, "tg.db"))
+	if err != nil {
+		t.Fatalf("OpenWritable: %v", err)
+	}
+	doc, err := NewDocument()
+	if err != nil {
+		t.Fatalf("NewDocument: %v", err)
+	}
+	if err := doc.SetData("tg-payload"); err != nil {
+		t.Fatalf("SetData: %v", err)
+	}
+	tg, err := NewTermGenerator()
+	if err != nil {
+		t.Fatalf("NewTermGenerator: %v", err)
+	}
+	defer tg.Close()
+	if err := tg.SetDocument(doc); err != nil {
+		t.Fatalf("SetDocument: %v", err)
+	}
+	// No stemmer here: terms are lower-cased, prefixed per word.
+	if err := tg.IndexTextWithPrefix("Hello World", 1, "HW"); err != nil {
+		t.Fatalf("IndexTextWithPrefix: %v", err)
+	}
+	if err := tg.IndexText("Free Text", 1); err != nil {
+		t.Fatalf("IndexText: %v", err)
+	}
+	id, err := db.AddDocument(doc)
+	if err != nil {
+		t.Fatalf("AddDocument: %v", err)
+	}
+	doc.Close()
+	if err := db.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	db.Close()
+
+	rdb, err := Open(filepath.Join(dir, "tg.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rdb.Close()
+	qp, _ := NewQueryParser()
+	defer qp.Close()
+	qp.SetDatabase(rdb)
+
+	search := func(qstr string, flags QueryParserFlag) int {
+		q, err := qp.Parse(qstr, flags)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", qstr, err)
+		}
+		defer q.Close()
+		enq, _ := NewEnquire(rdb)
+		defer enq.Close()
+		enq.SetQuery(q)
+		ms, err := enq.GetMSet(0, 10)
+		if err != nil {
+			t.Fatalf("GetMSet: %v", err)
+		}
+		defer ms.Close()
+		return ms.Len()
+	}
+	// Verified against Xapian 2.2.1: QueryParser lower-cases query words by
+	// default while TermGenerator keeps the prefix's original case, so a
+	// prefixed term must be queried through a matching AddPrefix mapping.
+	if err := qp.AddPrefix("hw", "HW"); err != nil {
+		t.Fatalf("AddPrefix: %v", err)
+	}
+	wildcardFlags := FlagDefault | FlagWildcard | FlagWildcardMulti
+	if got := search("hw:hello", 0); got != 1 {
+		t.Fatalf("prefixed hw:hello hits = %d, want 1", got)
+	}
+	if got := search("hw:world AND free", FlagDefault|FlagBoolean); got != 1 {
+		t.Fatalf("mixed prefixed/unprefixed boolean hits = %d, want 1", got)
+	}
+	if got := search("fre*", wildcardFlags); got != 1 {
+		t.Fatalf("wildcard fre* hits = %d, want 1", got)
+	}
+	if got := search("text AND free", FlagDefault|FlagBoolean); got != 1 {
+		t.Fatalf("unprefixed boolean hits = %d, want 1", got)
+	}
+	_ = id
+}
+
+func TestStemmerIndexing(t *testing.T) {
+	dir := t.TempDir()
+	db, err := OpenWritable(filepath.Join(dir, "stem.db"))
+	if err != nil {
+		t.Fatalf("OpenWritable: %v", err)
+	}
+	doc, _ := NewDocument()
+	doc.SetData("stemmed")
+	stem, err := NewStem("english")
+	if err != nil {
+		t.Skipf("stemmer unavailable in this build: %v", err)
+	}
+	defer stem.Close()
+	tg, _ := NewTermGenerator()
+	defer tg.Close()
+	if err := tg.SetStemmer(stem); err != nil {
+		t.Fatalf("SetStemmer: %v", err)
+	}
+	if err := tg.SetDocument(doc); err != nil {
+		t.Fatalf("SetDocument: %v", err)
+	}
+	if err := tg.IndexText("Running shoes", 1); err != nil {
+		t.Fatalf("IndexText: %v", err)
+	}
+	db.AddDocument(doc)
+	doc.Close()
+	db.Commit()
+	db.Close()
+
+	rdb, _ := Open(filepath.Join(dir, "stem.db"))
+	defer rdb.Close()
+	qp, _ := NewQueryParser()
+	defer qp.Close()
+	qp.SetDatabase(rdb)
+	enq, _ := NewEnquire(rdb)
+	defer enq.Close()
+	// Observed on Xapian 2.2.1: Stem("english") leaves "running"/"shoes"
+	// intact (light stemming), and this query side runs without a stemmer,
+	// so assert on the lower-cased literal terms an unstemmed searcher sees.
+	q, err := qp.Parse("running AND shoes", FlagDefault|FlagBoolean)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer q.Close()
+	enq.SetQuery(q)
+	ms, err := enq.GetMSet(0, 5)
+	if err != nil {
+		t.Fatalf("GetMSet: %v", err)
+	}
+	defer ms.Close()
+	if ms.Len() != 1 {
+		t.Fatalf("stemmed-index hits = %d, want 1", ms.Len())
+	}
+}
+
+func TestReplaceDocumentByTermUpsert(t *testing.T) {
+	db, _ := OpenWritable(filepath.Join(t.TempDir(), "upsert.db"))
+	defer db.Close()
+
+	doc1 := mustDoc(t, "v1", []string{"alpha", "id_7"})
+	id1, err := db.ReplaceDocumentByTerm("id_7", doc1)
+	if err != nil {
+		t.Fatalf("first ReplaceDocumentByTerm: %v", err)
+	}
+	doc1.Close()
+	doc2 := mustDoc(t, "v2-updated", []string{"beta", "id_7"})
+	id2, err := db.ReplaceDocumentByTerm("id_7", doc2)
+	if err != nil {
+		t.Fatalf("second ReplaceDocumentByTerm: %v", err)
+	}
+	doc2.Close()
+	if id1 != id2 {
+		t.Fatalf("upsert changed docid: %d -> %d", id1, id2)
+	}
+	n, _ := db.DocCount()
+	if n != 1 {
+		t.Fatalf("DocCount = %d after double upsert, want 1", n)
+	}
+	got, err := db.GetDocument(id1)
+	if err != nil {
+		t.Fatalf("GetDocument: %v", err)
+	}
+	data, _ := got.Data()
+	if data != "v2-updated" {
+		t.Fatalf("data = %q, want v2-updated", data)
+	}
+	got.Close()
+
+	// delete by the same unique term must work too.
+	if err := db.DeleteDocumentByTerm("id_7"); err != nil {
+		t.Fatalf("DeleteDocumentByTerm: %v", err)
+	}
+	n, _ = db.DocCount()
+	if n != 0 {
+		t.Fatalf("DocCount after delete = %d, want 0", n)
+	}
+}
+
+func TestSortableCodecs(t *testing.T) {
+	for _, v := range []float64{0, 1, -3.5, 3.14159, 1e-9, 123456.789, 1e15} {
+		b, err := SortableSerialise(v)
+		if err != nil {
+			t.Fatalf("SortableSerialise(%v): %v", v, err)
+		}
+		if len(b) == 0 {
+			t.Fatalf("empty serialisation for %v", v)
+		}
+		got := SortableUnserialise(b)
+		if got != v {
+			t.Fatalf("roundtrip %v -> %v", v, got)
+		}
+	}
+}

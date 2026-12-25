@@ -38,7 +38,7 @@ export CGO_LDFLAGS="-L$XPREFIX/lib/x86_64-linux-gnu -lxapian -lstdc++ \
 
 cmd="${1:-test}"
 case "$cmd" in
-  test)      go test ./... ;;
+  test)      if [ -n "${VERBOSE:-}" ]; then go test -v ./...; else go test ./...; fi ;;
   demo)      go run ./examples/basic ;;
   vet)       go vet ./... ;;
   fmt)       gofmt -l -w . ;;

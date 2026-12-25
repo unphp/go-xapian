@@ -183,3 +183,22 @@ func (db *Database) DeleteDocumentByTerm(uniqueTerm string) error {
 	}
 	return nil
 }
+
+// ReplaceDocumentByTerm indexes doc under uniqueTerm: if a document already
+// carries that term it is replaced (keeping its docid), otherwise a new
+// document is added — an upsert keyed by the term.  Returns the docid in use.
+func (db *Database) ReplaceDocumentByTerm(uniqueTerm string, doc *Document) (uint, error) {
+	if db.closed {
+		return 0, ErrClosed
+	}
+	if !db.writable {
+		return 0, ErrReadOnly
+	}
+	cs := C.CString(uniqueTerm)
+	defer C.free(unsafe.Pointer(cs))
+	id := C.gx_db_replace_document_term(db.h, cs, doc.h)
+	if id == 0 {
+		return 0, lastError()
+	}
+	return uint(id), nil
+}

@@ -69,6 +69,10 @@ void *gx_qp_parse(void *qp, const char *query_string, unsigned flags,
                   const char *default_prefix);
 void gx_query_free(void *q);
 
+/* Registers a field prefix so that "field:word" query strings map onto
+ * terms indexed with the same prefix via TermGenerator. */
+int gx_qp_add_prefix(void *qp, const char *field, const char *prefix);
+
 /* --- Enquire / MSet --------------------------------------------------- */
 void *gx_enq_new(void *db);
 void gx_enq_free(void *enq);
@@ -81,6 +85,27 @@ unsigned gx_mset_docid(void *ms, unsigned i);        /* 0 on error / invalid slo
 double gx_mset_weight(void *ms, unsigned i);
 /* Heap Document copy of the i-th result (owns its data/terms/values). */
 void *gx_mset_document_copy(void *ms, unsigned i);
+
+/* --- Stem / TermGenerator (index-time tokenization & stemming) ------- */
+void *gx_stem_new(const char *language);          /* e.g. "english" */
+void gx_stem_free(void *stem);
+void *gx_tg_new(void);
+void gx_tg_free(void *tg);
+int gx_tg_set_stemmer(void *tg, void *stem);
+int gx_tg_set_document(void *tg, void *doc);      /* indexed terms land here */
+/* prefix may be NULL (no prefix). Returns 0 on success. */
+int gx_tg_index_text(void *tg, const char *text, unsigned long len,
+                     unsigned wdf_inc, const char *prefix);
+
+/* --- Unique-term document replacement (upsert) ------------------------ */
+/* Replaces the document carrying unique_term, or adds a new one when no
+ * document has that term yet.  Returns the docid used (>0), 0 on error. */
+unsigned gx_db_replace_document_term(void *db, const char *unique_term, void *doc);
+
+/* --- Sortable value codecs (Xapian::sortable_serialise family) --------- */
+/* malloc'd serialised bytes + length; free with gx_mem_free(). */
+char *gx_sortable_serialise_copy(double value, unsigned long *out_len);
+double gx_sortable_unserialise(const char *data, unsigned long len);
 
 #ifdef __cplusplus
 } /* extern "C" */

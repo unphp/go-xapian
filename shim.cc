@@ -247,6 +247,15 @@ int gx_qp_set_default_op(void *qp, int op) {
     } GX_CATCH(-1)
 }
 
+int gx_qp_add_prefix(void *qp, const char *field, const char *prefix) {
+    try {
+        static_cast<Xapian::QueryParser *>(qp)->add_prefix(
+            std::string_view(field ? field : ""),
+            std::string_view(prefix ? prefix : ""));
+        return 0;
+    } GX_CATCH(-1)
+}
+
 void *gx_qp_parse(void *qp, const char *query_string, unsigned flags,
                   const char *default_prefix) {
     try {
@@ -315,6 +324,83 @@ void *gx_mset_document_copy(void *ms, unsigned i) {
         Xapian::MSet &m = *static_cast<Xapian::MSet *>(ms);
         return heap_doc(m[i].get_document());
     } GX_CATCH(NULL)
+}
+
+void *gx_stem_new(const char *language) {
+    try {
+        return new Xapian::Stem(std::string_view(language ? language : ""));
+    } GX_CATCH(NULL)
+}
+
+void gx_stem_free(void *stem) {
+    if (stem) delete static_cast<Xapian::Stem *>(stem);
+}
+
+void *gx_tg_new(void) {
+    try {
+        return new Xapian::TermGenerator();
+    } GX_CATCH(NULL)
+}
+
+void gx_tg_free(void *tg) {
+    if (tg) delete static_cast<Xapian::TermGenerator *>(tg);
+}
+
+int gx_tg_set_stemmer(void *tg, void *stem) {
+    try {
+        static_cast<Xapian::TermGenerator *>(tg)->set_stemmer(*static_cast<Xapian::Stem *>(stem));
+        return 0;
+    } GX_CATCH(-1)
+}
+
+int gx_tg_set_document(void *tg, void *doc) {
+    try {
+        static_cast<Xapian::TermGenerator *>(tg)->set_document(*static_cast<Xapian::Document *>(doc));
+        return 0;
+    } GX_CATCH(-1)
+}
+
+int gx_tg_index_text(void *tg, const char *text, unsigned long len,
+                     unsigned wdf_inc, const char *prefix) {
+    try {
+        static_cast<Xapian::TermGenerator *>(tg)->index_text(
+            std::string_view(text ? text : "", len),
+            static_cast<Xapian::termcount>(wdf_inc),
+            prefix ? std::string_view(prefix) : std::string_view());
+        return 0;
+    } GX_CATCH(-1)
+}
+
+unsigned gx_db_replace_document_term(void *db, const char *unique_term, void *doc) {
+    if (!is_writable_handle(db)) {
+        set_error("InvalidOperation", "database handle is not writable");
+        return 0;
+    }
+    try {
+        return static_cast<unsigned>(writable(db).replace_document(
+            std::string_view(unique_term), *static_cast<Xapian::Document *>(doc)));
+    } GX_CATCH(0)
+}
+
+char *gx_sortable_serialise_copy(double value, unsigned long *out_len) {
+    try {
+        std::string s = Xapian::sortable_serialise(value);
+        if (out_len) *out_len = static_cast<unsigned long>(s.size());
+        char *buf = static_cast<char *>(std::malloc(s.size() + 1));
+        if (!buf) {
+            set_error("BadAlloc", "out of memory");
+            return NULL;
+        }
+        std::memcpy(buf, s.data(), s.size());
+        buf[s.size()] = '\0';
+        return buf;
+    } GX_CATCH(NULL)
+}
+
+double gx_sortable_unserialise(const char *data, unsigned long len) {
+    try {
+        return Xapian::sortable_unserialise(std::string_view(data ? data : "", len));
+    } GX_CATCH(0.0)
 }
 
 } /* extern "C" */

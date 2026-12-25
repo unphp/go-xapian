@@ -131,6 +131,25 @@ func (qp *QueryParser) SetDefaultOp(op QueryOp) error {
 	return nil
 }
 
+// AddPrefix registers a field→prefix mapping so query strings of the form
+// "field:word" match terms indexed with TermGenerator.IndexTextWithPrefix
+// using that prefix (mirrors Xapian::QueryParser::add_prefix).  Note that
+// Xapian lower-cases query words but keeps prefixes verbatim, so index- and
+// query-side prefixes must be the same string.
+func (qp *QueryParser) AddPrefix(field, prefix string) error {
+	if qp.closed {
+		return ErrClosed
+	}
+	cfield := C.CString(field)
+	defer C.free(unsafe.Pointer(cfield))
+	cprefix := C.CString(prefix)
+	defer C.free(unsafe.Pointer(cprefix))
+	if C.gx_qp_add_prefix(qp.h, cfield, cprefix) != 0 {
+		return lastError()
+	}
+	return nil
+}
+
 // Parse converts a query string.  With no flags argument it uses Xapian's
 // FlagDefault; pass e.g. FlagBoolean|FlagWildcard to override.  Malformed
 // input under strict flags yields an error rather than a partial Query.
