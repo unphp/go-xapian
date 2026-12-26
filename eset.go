@@ -347,14 +347,48 @@ func (e *Enquire) GetESet(maxItems uint, rset *RSet, opts ...ESetOption) (*ESet,
 		}
 	}
 
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Weight != results[j].Weight {
-			return results[i].Weight > results[j].Weight
+	// Candidates arrive in ascending term order, as libxapian's termlist
+	// merge does, and are ordered by ExpandTerm::operator<: weight
+	// descending, then term descending.
+	less := func(a, b ESetItem) bool {
+		if a.Weight != b.Weight {
+			return a.Weight > b.Weight
 		}
-		return results[i].Term < results[j].Term
-	})
-	if maxItems < uint(len(results)) {
-		results = results[:maxItems]
+		return a.Term > b.Term
+	}
+	if maxItems == 0 {
+		// Enquire::Internal::get_eset: maxitems 0 gives an empty ESet.
+		results = nil
+	}
+	sort.Slice(results, func(i, j int) bool { return results[i].Term < results[j].Term })
+	if maxItems > 0 && uint(len(results)) > maxItems {
+		// ESet::Internal::expand: keep the first max_esize terms, then a
+		// bounded min-heap under `less` (Heap::make / Heap::replace), and
+		// finally Heap::sort.  Reproducing the heap keeps the order of
+		// equal-weight terms identical to libxapian's.
+		items := results[:maxItems]
+		greater := func(i, j int) bool { return less(items[j], items[i]) }
+		for i := int(maxItems)/2 - 1; i >= 0; i-- {
+			siftDownG(items, i, greater)
+		}
+		minWt := items[0].Weight
+		for _, it := range results[maxItems:] {
+			if it.Weight <= minWt {
+				continue
+			}
+			items[0] = it
+			siftDownG(items, 0, greater)
+			minWt = items[0].Weight
+		}
+		for n := len(items); n > 1; n-- {
+			items[0], items[n-1] = items[n-1], items[0]
+			sub := items[:n-1]
+			greater := func(i, j int) bool { return less(sub[j], sub[i]) }
+			siftDownG(sub, 0, greater)
+		}
+		results = items
+	} else {
+		sort.Slice(results, func(i, j int) bool { return less(results[i], results[j]) })
 	}
 	return &ESet{items: results, ebound: ebound}, nil
 }

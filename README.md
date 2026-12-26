@@ -120,7 +120,7 @@ figures measure the library, not the harness):
 | open 50k-document database | 0.1 ms | 0.1 ms |
 | iterate 10 posting lists × 200 | 16 ms | 16 ms |
 | read 2,000 documents + values × 200 | 630 ms | 160 ms |
-| `OR` query, top 20 × 50 | 18.3 ms | 8.1 ms |
+| `OR` query, top 20 × 50 | 18.3 ms | 5.4 ms |
 
 (Re-measured 2026-12 on the same machine and 50k-document database, run serially at low priority.)
 

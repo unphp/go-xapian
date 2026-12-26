@@ -28,6 +28,8 @@ type glassStorage struct {
 	docCache  map[uint32]*docRecord
 	terms     []string
 	termMu    sync.Mutex
+	// postingsCache holds position-less posting slices (immutable).
+	postingsCache map[string][]posting
 
 	docLens map[uint32]uint32
 	// docLensLoaded caches loadDocLens' outcome; readers are serialised by
@@ -35,6 +37,8 @@ type glassStorage struct {
 	// not be cached as "no documents").
 	docLensLoaded bool
 	docLensErr    error
+	// docLensTable caches the slice form of docLens (immutable per snapshot).
+	docLensTable []uint32
 }
 
 var _ storage = (*glassStorage)(nil)
@@ -248,6 +252,48 @@ func (gs *glassStorage) Postings(term string) ([]posting, error) {
 	}
 	return out, nil
 }
+
+// PostingsNoPos returns the (docid, wdf) list of term without positions.
+func (gs *glassStorage) PostingsNoPos(term string) ([]posting, error) {
+	if pl, ok := gs.postingsCache[term]; ok {
+		return pl, nil
+	}
+	pl, err := gs.postingList(term)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]posting, len(pl.Entries))
+	for i, e := range pl.Entries {
+		out[i] = posting{DocID: e.DocID, Wdf: e.Wdf}
+	}
+	if gs.postingsCache == nil {
+		gs.postingsCache = map[string][]posting{}
+	}
+	gs.postingsCache[term] = out
+	return out, nil
+}
+
+// WdfUpperBound / DocLengthLowerBound expose the glass version statistics.
+// DocLenTable returns all document lengths as a slice indexed by docID-1.
+func (gs *glassStorage) DocLenTable() []uint32 {
+	if gs.docLensTable != nil {
+		return gs.docLensTable
+	}
+	if err := gs.loadDocLens(); err != nil {
+		return nil
+	}
+	t := make([]uint32, gs.version.LastDocID+1)
+	for id, l := range gs.docLens {
+		if int(id) < len(t) {
+			t[id] = l
+		}
+	}
+	gs.docLensTable = t
+	return t
+}
+
+func (gs *glassStorage) WdfUpperBound() uint32       { return gs.version.WdfUB }
+func (gs *glassStorage) DocLengthLowerBound() uint32 { return gs.version.DocLenLB }
 
 // Positions returns the position list of term in docID.
 func (gs *glassStorage) Positions(docID uint32, term string) ([]uint32, error) {
@@ -557,9 +603,11 @@ func (gs *glassStorage) Close() error {
 // resetCaches drops everything derived from the old version.
 func (gs *glassStorage) resetCaches() {
 	gs.postCache = map[string]*glass.PostingList{}
+	gs.postingsCache = map[string][]posting{}
 	gs.docCache = map[uint32]*docRecord{}
 	gs.terms = nil
 	gs.docLens = nil
+	gs.docLensTable = nil
 	gs.docLensLoaded = false
 	gs.docLensErr = nil
 }
@@ -668,6 +716,24 @@ func (l *lockedGlassStorage) AllTerms() []string {
 	defer l.runlock()
 	return l.glassStorage.AllTerms()
 }
+func (l *lockedGlassStorage) PostingsNoPos(term string) ([]posting, error) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.PostingsNoPos(term)
+}
+
+func (l *lockedGlassStorage) WdfUpperBound() uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.WdfUpperBound()
+}
+
+func (l *lockedGlassStorage) DocLengthLowerBound() uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.DocLengthLowerBound()
+}
+
 func (l *lockedGlassStorage) Postings(term string) ([]posting, error) {
 	l.rlock()
 	defer l.runlock()
@@ -683,6 +749,12 @@ func (l *lockedGlassStorage) GetDoc(docID uint32) (*docRecord, error) {
 	defer l.runlock()
 	return l.glassStorage.GetDoc(docID)
 }
+func (l *lockedGlassStorage) DocLenTable() []uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.DocLenTable()
+}
+
 func (l *lockedGlassStorage) DocLen(docID uint32) uint32 {
 	l.rlock()
 	defer l.runlock()

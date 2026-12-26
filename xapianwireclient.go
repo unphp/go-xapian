@@ -268,6 +268,11 @@ func (s *wireRemoteStorage) AllTerms() []string {
 	return terms
 }
 
+// PostingsNoPos: the wire POSTLIST never carries positions.
+func (s *wireRemoteStorage) PostingsNoPos(term string) ([]posting, error) {
+	return s.Postings(term)
+}
+
 func (s *wireRemoteStorage) Postings(term string) ([]posting, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

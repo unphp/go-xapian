@@ -92,7 +92,13 @@ func diffDescribe(n *queryNode) string {
 		}
 		return f + " * " + diffDescribe(n.sub[0])
 	case OpWildcard:
-		return "WILDCARD SYNONYM " + term(n.prefix+n.term)
+		// Right truncation carries a trailing '*' in this package's nodes;
+		// libxapian's description omits it (Query(OP_WILDCARD, "run") = "run*").
+		pat := n.term
+		if strings.HasSuffix(pat, "*") && !strings.ContainsAny(pat[:len(pat)-1], "*?") {
+			pat = pat[:len(pat)-1]
+		}
+		return "WILDCARD SYNONYM " + term(n.prefix+pat)
 	case OpEditDistance:
 		d := "EDIT_DISTANCE SYNONYM " + term(n.prefix+n.term) + "~" + strconv.Itoa(int(n.distance))
 		if n.prefix != "" {
@@ -1587,7 +1593,12 @@ func diffRunCorpus(t *testing.T, dbdir, queries, outPath string) {
 		if err := qp.SetDefaultOp(OpOr); err != nil {
 			t.Fatal(err)
 		}
-		query, err := qp.Parse(q, diffFlagsFor(fs))
+		flags := diffFlagsFor(fs)
+		if mode == 2 {
+			// qdiff.cc adds FLAG_SPELLING_CORRECTION in CORR mode.
+			flags |= FlagSpellingCorrection
+		}
+		query, err := qp.Parse(q, flags)
 		if err != nil {
 			fmt.Fprintf(w, "ERR %v\n", err)
 			idx++
@@ -1599,7 +1610,11 @@ func diffRunCorpus(t *testing.T, dbdir, queries, outPath string) {
 			continue
 		}
 		if mode == 4 {
-			fmt.Fprintf(w, "DESC Query(%s)\n", diffDescribe(query.node))
+			d := diffDescribe(query.node)
+			if d == "()" {
+				d = ""
+			}
+			fmt.Fprintf(w, "DESC Query(%s)\n", d)
 			idx++
 			continue
 		}

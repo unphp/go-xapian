@@ -119,6 +119,86 @@ func (m *multiStorage) AllTerms() []string {
 	return out
 }
 
+func (m *multiStorage) PostingsNoPos(term string) ([]posting, error) {
+	var out []posting
+	for i, sh := range m.shards {
+		var pl []posting
+		var err error
+		if np, ok := sh.(postingsNoPosProvider); ok {
+			pl, err = np.PostingsNoPos(term)
+		} else {
+			pl, err = sh.Postings(term)
+		}
+		if err != nil {
+			return nil, err
+		}
+		base := m.bases[i]
+		for _, p := range pl {
+			out = append(out, posting{DocID: p.DocID + base, Wdf: p.Wdf})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DocID < out[j].DocID })
+	return out, nil
+}
+
+// WdfUpperBound / DocLengthLowerBound combine the shards' bounds.
+// DocLenTable concatenates the shards' tables with the shard offsets.
+func (m *multiStorage) DocLenTable() []uint32 {
+	var out []uint32
+	for i, sh := range m.shards {
+		tp, ok := sh.(docLenTableProvider)
+		if !ok {
+			return nil
+		}
+		t := tp.DocLenTable()
+		if t == nil {
+			return nil
+		}
+		base := m.bases[i]
+		for len(out) < int(base)+len(t) {
+			out = append(out, 0)
+		}
+		copy(out[base:], t)
+	}
+	return out
+}
+
+func (m *multiStorage) WdfUpperBound() uint32 {
+	var ub uint32
+	for _, sh := range m.shards {
+		if sp, ok := sh.(statsProvider); ok {
+			if v := sp.WdfUpperBound(); v > ub {
+				ub = v
+			}
+		} else {
+			return 0
+		}
+	}
+	return ub
+}
+
+func (m *multiStorage) DocLengthLowerBound() uint32 {
+	if len(m.shards) == 0 {
+		return 0
+	}
+	lb := uint32(0)
+	first := true
+	for _, sh := range m.shards {
+		sp, ok := sh.(statsProvider)
+		if !ok {
+			return 0
+		}
+		v := sp.DocLengthLowerBound()
+		if v == 0 {
+			return 0
+		}
+		if first || v < lb {
+			lb, first = v, false
+		}
+	}
+	return lb
+}
+
 func (m *multiStorage) Postings(term string) ([]posting, error) {
 	var out []posting
 	for i, sh := range m.shards {

@@ -206,6 +206,12 @@ func (db *DB) Revision() uint32 { return db.version.Revision }
 // UUID returns the database UUID.
 func (db *DB) UUID() [16]byte { return db.version.UUID }
 
+// Bounds returns the collection statistics used for exact weight upper
+// bounds: the wdf upper bound and the document length lower bound.
+func (db *DB) Bounds() (wdfUB, docLenLB uint32) {
+	return db.version.WdfUB, db.version.DocLenLB
+}
+
 func (db *DB) stage() {
 	if db.docs == nil {
 		db.docs = map[uint32]*stagedDoc{}

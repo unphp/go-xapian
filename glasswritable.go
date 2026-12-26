@@ -179,6 +179,55 @@ func (g *glassWritableStorage) AllTerms() []string {
 	return g.terms
 }
 
+// PostingsNoPos returns postings without the per-document position lookups.
+func (g *glassWritableStorage) PostingsNoPos(term string) ([]posting, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	g.readMu.Lock()
+	defer g.readMu.Unlock()
+	pl, err := g.db.PostingList(term)
+	if err != nil {
+		return nil, mapGlassError(err)
+	}
+	out := make([]posting, len(pl.Entries))
+	for i, e := range pl.Entries {
+		out[i] = posting{DocID: e.DocID, Wdf: e.Wdf}
+	}
+	return out, nil
+}
+
+// WdfUpperBound / DocLengthLowerBound expose the glass version statistics.
+// DocLenTable returns all live documents' lengths indexed by docID-1.
+func (g *glassWritableStorage) DocLenTable() []uint32 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	g.readMu.Lock()
+	defer g.readMu.Unlock()
+	g.refresh()
+	_, lastDocID, _ := g.db.Stats()
+	t := make([]uint32, lastDocID+2)
+	for id, l := range g.docLens {
+		if int(id) < len(t) {
+			t[id] = l
+		}
+	}
+	return t
+}
+
+func (g *glassWritableStorage) WdfUpperBound() uint32 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	ub, _ := g.db.Bounds()
+	return ub
+}
+
+func (g *glassWritableStorage) DocLengthLowerBound() uint32 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	_, lb := g.db.Bounds()
+	return lb
+}
+
 func (g *glassWritableStorage) Postings(term string) ([]posting, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()

@@ -22,6 +22,14 @@ type Enquire struct {
 	// used by the wire server for a client-supplied BM25Weight.
 	bm25K1, bm25B, bm25MinNormlen float64
 	matchSpies                    []MatchSpy
+	// lastPruned records the documents the pruned evaluator left unscored.
+	lastPruned map[uint32]struct{}
+	// topKPruning enables the exact upper-bound pruning for wide ORs.
+	// Measured off by default: with fully decoded posting lists the weights
+	// are cheap and the bounds (collection wdf upper bound, document length
+	// lower bound) are too loose to prune much, so the heap and merge
+	// overhead outweighs the savings (see TECHNICAL.md §6.5).
+	topKPruning bool
 	// Result shaping (Xapian::Enquire): collapsing, cutoffs, check_at_least.
 	collapseSet   bool
 	collapseKey   ValueSlot
@@ -61,6 +69,18 @@ func (e *Enquire) SetCutoff(percentCutoff int, weightCutoff float64) error {
 	}
 	e.percentCutoff = percentCutoff
 	e.weightCutoff = weightCutoff
+	return nil
+}
+
+// SetTopKPruning enables or disables exact upper-bound pruning for wide
+// disjunctions of plain terms (MaxScore-style; results are always identical
+// to the unpruned evaluation).  It is disabled by default because it is
+// slower on this engine's in-memory posting lists; see TECHNICAL.md §6.5.
+func (e *Enquire) SetTopKPruning(on bool) error {
+	if e == nil || e.closed {
+		return ErrClosed
+	}
+	e.topKPruning = on
 	return nil
 }
 
@@ -228,9 +248,29 @@ func (m *MSet) Document(i int) (*Document, error) {
 // GetMSet executes the current query and returns up to maxItems results
 // starting at position first (0-based), ranked by relevance or value slot.
 func (e *Enquire) GetMSet(first, maxItems uint) (*MSet, error) {
+	ms, err := e.getMSet(first, maxItems, true)
+	if err != nil {
+		return nil, err
+	}
+	// A pruned document would be returned with weight 0 if it reached the
+	// page (possible when the page covers all matches or ties on 0): redo
+	// the query without pruning so every returned weight is exact.
+	if len(e.lastPruned) > 0 {
+		for i := 0; i < ms.Len(); i++ {
+			it, _ := ms.Item(i)
+			if _, ok := e.lastPruned[uint32(it.DocID)]; ok {
+				return e.getMSet(first, maxItems, false)
+			}
+		}
+	}
+	return ms, nil
+}
+
+func (e *Enquire) getMSet(first, maxItems uint, allowPruning bool) (*MSet, error) {
 	if e == nil || e.closed {
 		return nil, ErrClosed
 	}
+	e.lastPruned = nil
 	// A remote (Xapian wire protocol) database evaluates the query on the
 	// server and returns only the requested page, as Xapian's RemoteDatabase
 	// does; match spies then see the returned page.
@@ -266,6 +306,11 @@ func (e *Enquire) GetMSet(first, maxItems uint) (*MSet, error) {
 		return ms, nil
 	}
 	ev := newEvaluator(e.db.st)
+	if allowPruning && e.topKPruning && len(e.matchSpies) == 0 && !e.sortByValue && !e.collapseSet && e.percentCutoff == 0 && e.weightCutoff == 0 && !disablePruning {
+		// Exact top-K pruning is only sound when nothing but the top-K
+		// weights are observed.
+		ev.topK = int(first) + int(maxItems)
+	}
 	if e.bm25K1 != 0 {
 		ev.bm25K1 = e.bm25K1
 	}
@@ -279,7 +324,9 @@ func (e *Enquire) GetMSet(first, maxItems uint) (*MSet, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer scores.release()
+	// Release whatever `scores` ends up being (it may be re-evaluated below);
+	// binding the method value now would release a stale set twice.
+	defer func() { scores.release() }()
 
 	if e.percentCutoff != 0 && e.sortByValue {
 		return nil, newError("UnimplementedError", "Use of a percentage cutoff while sorting by value without relevance is not implemented")
@@ -424,6 +471,7 @@ func (e *Enquire) GetMSet(first, maxItems uint) (*MSet, error) {
 		end = start + int(maxItems)
 	}
 	ms.hits = hits[start:end]
+	e.lastPruned = ev.pruned
 	return ms, nil
 }
 
@@ -537,10 +585,30 @@ type evaluator struct {
 	// docLens caches per-document lengths indexed by docID for the lifetime of
 	// one evaluation.  It is a slice (not a map) because docids are dense.
 	docLens []uint32
+	// docLenTable is the storage's complete length table (docLenTableProvider).
+	docLenTable []uint32
 	// capacity is the docid range of the storage, used to size score sets.
 	capacity int
 	// BM25 parameters (Xapian defaults k1=1, k2=0, k3=1, b=0.5, min_normlen=0.5).
 	bm25K1, bm25B, bm25MinNormlen float64
+	// topK > 0 enables exact upper-bound pruning for disjunctions of plain
+	// terms: documents that provably cannot enter the top-K are counted but
+	// not scored (their weight is left 0 and they are recorded in pruned).
+	topK     int
+	pruned   map[uint32]struct{}
+	wdfUB    uint32
+	docLenLB uint32
+}
+
+// postings fetches a term's posting list, without positions when the caller
+// does not need them (skipping the per-document position lookups).
+func (ev *evaluator) postings(term string, needPos bool) ([]posting, error) {
+	if !needPos {
+		if np, ok := ev.st.(postingsNoPosProvider); ok {
+			return np.PostingsNoPos(term)
+		}
+	}
+	return ev.st.Postings(term)
 }
 
 func newEvaluator(st storage) *evaluator {
@@ -548,7 +616,213 @@ func newEvaluator(st storage) *evaluator {
 	if n < 16 {
 		n = 16
 	}
-	return &evaluator{st: st, capacity: n, bm25K1: 1, bm25B: 0.5, bm25MinNormlen: 0.5}
+	ev := &evaluator{st: st, capacity: n, bm25K1: 1, bm25B: 0.5, bm25MinNormlen: 0.5}
+	if sp, ok := st.(statsProvider); ok {
+		ev.wdfUB, ev.docLenLB = sp.WdfUpperBound(), sp.DocLengthLowerBound()
+	}
+	return ev
+}
+
+// maxPart is BM25Weight::get_maxpart: the largest weight a posting of a
+// term with the given termweight can receive, evaluated at the wdf upper
+// bound and the document-length lower bound (floored by min_normlen).
+func (ev *evaluator) maxPart(termWeight float64, wdfUB uint32) float64 {
+	if termWeight <= 0 || wdfUB == 0 {
+		return 0
+	}
+	if ev.wdfUB > wdfUB {
+		wdfUB = ev.wdfUB
+	}
+	normlenLB := float64(ev.docLenLB) / ev.st.AvgDocLen()
+	if normlenLB < ev.bm25MinNormlen {
+		normlenLB = ev.bm25MinNormlen
+	}
+	denom := ev.bm25K1*(normlenLB*ev.bm25B+(1-ev.bm25B)) + float64(wdfUB)
+	return termWeight * (float64(wdfUB) / denom)
+}
+
+// disablePruning turns the exact top-K pruning off (tests/benchmarks).
+var disablePruning = false
+
+// pruneStatsHook observes the pruning outcome (tests).
+var pruneStatsHook func(scored, pruned int, gaveUp bool)
+
+// orLeaves reports whether node is an OR whose operands are all plain
+// terms (the shape the exact top-K pruning handles).
+func orLeaves(node *queryNode) bool {
+	if node.op != OpOr || len(node.sub) < 2 {
+		return false
+	}
+	for _, s := range node.sub {
+		if s.op != opTerm || s.term == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// evalOrLeavesPruned evaluates an OR of plain terms with exact top-K
+// pruning (MaxScore-style upper bounds).  Every matching document is
+// added to the result (so the match count stays exact); documents whose
+// best possible weight cannot displace the current K-th result are left
+// unscored and recorded in ev.pruned for the caller to re-check.
+func (ev *evaluator) evalOrLeavesPruned(node *queryNode) (*scoreSet, error) {
+	k := ev.topK
+	terms := node.sub
+	type termList struct {
+		posts   []posting
+		tw      float64
+		maxPart float64
+	}
+	lists := make([]*termList, len(terms))
+	n := ev.st.DocCount()
+	avgLen := ev.st.AvgDocLen()
+	for i, t := range terms {
+		posts, err := ev.postings(t.term, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(posts) == 0 {
+			lists[i] = &termList{}
+			continue
+		}
+		var wdfMax uint32
+		for _, p := range posts {
+			if p.Wdf > wdfMax {
+				wdfMax = p.Wdf
+			}
+		}
+		tw := ev.termWeight(uint32(len(posts)), n)
+		lists[i] = &termList{posts: posts, tw: tw, maxPart: ev.maxPart(tw, wdfMax)}
+	}
+	// Pruning only pays for wide disjunctions: the heap and bound checks
+	// cost more than the weights they save on small unions, which the plain
+	// path evaluates directly.
+	total := 0
+	for _, l := range lists {
+		total += len(l.posts)
+	}
+	if total < 4096 || total < 32*k {
+		return ev.evalOr(node)
+	}
+	// Order terms by decreasing upper bound; suffix sums give the most any
+	// document can still gain from the remaining terms.
+	order := make([]int, len(lists))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool { return lists[order[a]].maxPart > lists[order[b]].maxPart })
+	suffix := make([]float64, len(order)+1)
+	for j := len(order) - 1; j >= 0; j-- {
+		suffix[j] = suffix[j+1] + lists[order[j]].maxPart
+	}
+	scoredCount, prunedCount, gaveUp := 0, 0, false
+	// k-way merge by ascending docid over the ordered lists.  Per-term
+	// contributions are computed once (contrib) and summed in the query's
+	// term order, so the result is bit-for-bit identical to the unpruned
+	// evaluator (floating-point addition is not associative).
+	pos := make([]int, len(order))
+	contrib := make([]float64, len(lists))
+	res := ev.newSet()
+	heap := make([]Result, 0, k)
+	heapFull := false
+	const eps = 1e-9
+	for {
+		next := uint32(0)
+		for j, idx := range order {
+			if pos[j] < len(lists[idx].posts) {
+				d := lists[idx].posts[pos[j]].DocID
+				if next == 0 || d < next {
+					next = d
+				}
+			}
+		}
+		if next == 0 {
+			break
+		}
+		accOrdered := 0.0
+		scored := true
+		docLen := uint32(0)
+		for j, idx := range order {
+			l := lists[idx]
+			if pos[j] >= len(l.posts) || l.posts[pos[j]].DocID != next {
+				continue
+			}
+			if heapFull && !gaveUp {
+				// Best this document can still reach after the remaining terms.
+				best := accOrdered + suffix[j]*(1+eps)
+				worst := heap[0]
+				if best < worst.Weight || (best == worst.Weight && next > uint32(worst.DocID)) {
+					scored = false
+					break
+				}
+			}
+			if docLen == 0 {
+				var err error
+				if docLen, err = ev.docLen(next); err != nil {
+					res.release()
+					return nil, err
+				}
+			}
+			w := bm25WeightK(l.tw, l.posts[pos[j]].Wdf, docLen, avgLen, ev.bm25K1, ev.bm25B, ev.bm25MinNormlen)
+			contrib[idx] = w
+			accOrdered += w
+			pos[j]++
+		}
+		if !scored {
+			// Consume the remaining memberships without scoring.
+			for j, idx := range order {
+				l := lists[idx]
+				if pos[j] < len(l.posts) && l.posts[pos[j]].DocID == next {
+					pos[j]++
+				}
+			}
+			if ev.pruned == nil {
+				ev.pruned = map[uint32]struct{}{}
+			}
+			ev.pruned[next] = struct{}{}
+			res.set(next, 0)
+			prunedCount++
+			continue
+		}
+		scoredCount++
+		// Pruning costs a bound check and a heap update per scored document
+		// and only pays off when most documents are pruned; with in-memory
+		// posting lists weights are cheap.  Give up (score everything from
+		// here on, no heap) when the hit rate is poor.  Earlier pruning
+		// decisions stay valid because the threshold only ever rises.
+		if heapFull && !gaveUp && scoredCount >= 512 && prunedCount*2 < scoredCount {
+			gaveUp = true
+		}
+		acc := 0.0
+		for idx := range lists {
+			if c := contrib[idx]; c != 0 {
+				acc += c
+				contrib[idx] = 0
+			}
+		}
+		res.set(next, acc)
+		if k > 0 && !gaveUp {
+			cand := Result{DocID: uint(next), Weight: acc}
+			if !heapFull {
+				heap = append(heap, cand)
+				if len(heap) == k {
+					heapFull = true
+					// Bounded max-heap on "worse" (the root is the worst kept).
+					for i := k/2 - 1; i >= 0; i-- {
+						siftDownWorst(heap, i)
+					}
+				}
+			} else if lessByRelevance(cand, heap[0]) {
+				heap[0] = cand
+				siftDownWorst(heap, 0)
+			}
+		}
+	}
+	if pruneStatsHook != nil {
+		pruneStatsHook(scoredCount, prunedCount, gaveUp)
+	}
+	return res, nil
 }
 
 // newSet allocates a score set sized to the storage's docid range.
@@ -605,6 +879,32 @@ func selectTopK(hits []Result, k int, less func(a, b Result) bool) []Result {
 }
 
 func siftDown(h []Result, i int, greater func(i, j int) bool) {
+	siftDownG(h, i, greater)
+}
+
+// // siftDownWorst is an allocation-free variant of siftDown for relevance heaps whose root is
+// the worst kept result (no closure, so no allocation per update).
+func siftDownWorst(h []Result, i int) {
+	n := len(h)
+	for {
+		l, r, m := 2*i+1, 2*i+2, i
+		if l < n && lessByRelevance(h[m], h[l]) {
+			m = l
+		}
+		if r < n && lessByRelevance(h[m], h[r]) {
+			m = r
+		}
+		if m == i {
+			return
+		}
+		h[i], h[m] = h[m], h[i]
+		i = m
+	}
+}
+
+// siftDownG is the binary-heap sift used by Xapian's Heap:: helpers
+// (common/heap.h): the left child is preferred when both compare equal.
+func siftDownG[T any](h []T, i int, greater func(i, j int) bool) {
 	n := len(h)
 	for {
 		l, r, m := 2*i+1, 2*i+2, i
@@ -626,6 +926,19 @@ func siftDown(h []Result, i int, greater func(i, j int) bool) {
 // evaluation so several query terms hitting the same documents do not repeat
 // storage reads.
 func (ev *evaluator) docLen(docID uint32) (uint32, error) {
+	if t := ev.docLenTable; t != nil {
+		if int(docID) < len(t) {
+			return t[docID], nil
+		}
+		return 0, nil
+	}
+	if tp, ok := ev.st.(docLenTableProvider); ok {
+		// One locked call per query instead of one per posting.
+		if t := tp.DocLenTable(); t != nil {
+			ev.docLenTable = t
+			return ev.docLen(docID)
+		}
+	}
 	if p, ok := ev.st.(docLenProvider); ok {
 		// Fast path: the provider answers from a compact table without I/O.
 		return p.DocLen(docID), nil
@@ -727,7 +1040,7 @@ func (ev *evaluator) termScoresFrom(posts []posting) (*scoreSet, error) {
 }
 
 func (ev *evaluator) termScores(term string) (*scoreSet, error) {
-	posts, err := ev.st.Postings(term)
+	posts, err := ev.postings(term, false)
 	if err != nil {
 		return nil, err
 	}
@@ -768,6 +1081,9 @@ func (ev *evaluator) eval(node *queryNode) (*scoreSet, error) {
 	case OpSynonym:
 		return ev.evalSynonym(node)
 	case OpOr, OpEliteSet:
+		if node.op == OpOr && ev.topK > 0 && orLeaves(node) {
+			return ev.evalOrLeavesPruned(node)
+		}
 		return ev.evalOr(node)
 	case OpAnd:
 		return ev.evalAnd(node)
@@ -849,7 +1165,92 @@ func intersect(a, b *scoreSet, addWeights bool) {
 	a.ids = a.ids[:k]
 }
 
+// leafTerms reports whether all operands are plain terms.
+func leafTerms(subs []*queryNode) bool {
+	for _, s := range subs {
+		if s.op != opTerm || s.term == "" {
+			return false
+		}
+	}
+	return len(subs) >= 2
+}
+
+// evalAndLeaves intersects postings of plain terms, driven by the shortest
+// list; the other lists are only binary-searched for the driving docids.
+func (ev *evaluator) evalAndLeaves(node *queryNode) (*scoreSet, error) {
+	type termList struct {
+		posts []posting
+		tw    float64
+	}
+	lists := make([]*termList, len(node.sub))
+	n := ev.st.DocCount()
+	avgLen := ev.st.AvgDocLen()
+	for i, t := range node.sub {
+		posts, err := ev.postings(t.term, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(posts) == 0 {
+			return ev.newSet(), nil
+		}
+		lists[i] = &termList{posts: posts, tw: ev.termWeight(uint32(len(posts)), n)}
+	}
+	drive := 0
+	for i, l := range lists {
+		if len(l.posts) < len(lists[drive].posts) {
+			drive = i
+		}
+	}
+	res := ev.newSet()
+	for _, p := range lists[drive].posts {
+		id := p.DocID
+		w := 0.0
+		ok := true
+		for i, l := range lists {
+			var q posting
+			if i == drive {
+				q = p
+			} else {
+				q, ok = findPosting(l.posts, id)
+				if !ok {
+					break
+				}
+			}
+			docLen, err := ev.docLen(id)
+			if err != nil {
+				res.release()
+				return nil, err
+			}
+			w += bm25WeightK(l.tw, q.Wdf, docLen, avgLen, ev.bm25K1, ev.bm25B, ev.bm25MinNormlen)
+		}
+		if ok {
+			res.set(id, w)
+		}
+	}
+	return res, nil
+}
+
+// findPosting binary-searches a docid-sorted list.
+func findPosting(posts []posting, id uint32) (posting, bool) {
+	lo, hi := 0, len(posts)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if posts[m].DocID < id {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	if lo < len(posts) && posts[lo].DocID == id {
+		return posts[lo], true
+	}
+	return posting{}, false
+}
+
 func (ev *evaluator) evalAnd(node *queryNode) (*scoreSet, error) {
+	if leafTerms(node.sub) {
+		return ev.evalAndLeaves(node)
+	}
 	res, rest, err := ev.evalFirst(node.sub)
 	if err != nil {
 		return nil, err
@@ -1020,7 +1421,7 @@ func (ev *evaluator) combinedTermScores(terms map[string]struct{}) (*scoreSet, e
 	avgLen := ev.st.AvgDocLen()
 	var pEst float64
 	for term := range terms {
-		pl, err := ev.st.Postings(term)
+		pl, err := ev.postings(term, false)
 		if err != nil {
 			res.release()
 			return nil, err

@@ -58,6 +58,28 @@ type reopener interface {
 	Reopen() (bool, error)
 }
 
+// postingsNoPosProvider is an optional storage capability that returns a
+// term's postings without positions.  Non-positional queries use it to skip
+// the per-document position lookups that Postings performs on some backends.
+type postingsNoPosProvider interface {
+	PostingsNoPos(term string) ([]posting, error)
+}
+
+// docLenTableProvider is an optional storage capability that returns every
+// document length at once (indexed by docID-1; 0 for absent documents), so a
+// query evaluation takes the handle lock once instead of once per posting.
+type docLenTableProvider interface {
+	DocLenTable() []uint32
+}
+
+// statsProvider is an optional storage capability exposing collection
+// bounds used for exact BM25 upper bounds (Xapian::Database::
+// get_wdf_upper_bound / get_doclength_lower_bound).  Zero means unknown.
+type statsProvider interface {
+	WdfUpperBound() uint32
+	DocLengthLowerBound() uint32
+}
+
 // docTermsProvider is an optional storage capability that returns a document's
 // term list (with wdf) without scanning the whole term dictionary.
 type docTermsProvider interface {

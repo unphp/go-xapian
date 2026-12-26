@@ -871,6 +871,34 @@ func (s *diskStorage) GetDoc(docID uint32) (*docRecord, error) {
 // DocLen returns a document's length without reading its full record.  Base
 // generations store a compact length table (doclens) alongside the term and
 // document indices; an old generation without that file falls back to GetDoc.
+// DocLenTable returns every live document's length indexed by docID-1.
+func (s *diskStorage) DocLenTable() []uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil
+	}
+	t := make([]uint32, s.meta.NextDocID+1)
+	for id := uint32(1); id < s.meta.NextDocID; id++ {
+		if rec, ok := s.pending.docs[id]; ok {
+			if rec != nil {
+				t[id] = rec.DocLen
+			}
+			continue
+		}
+		if rec, ok := s.committed.docs[id]; ok {
+			if rec != nil {
+				t[id] = rec.DocLen
+			}
+			continue
+		}
+		if s.docLens != nil && int(id) <= len(s.docLens) {
+			t[id] = s.docLens[id-1]
+		}
+	}
+	return t
+}
+
 func (s *diskStorage) DocLen(docID uint32) uint32 {
 	if docID == 0 {
 		return 0
