@@ -1,0 +1,42 @@
+// xapian-check verifies the structure and cross-table consistency of a
+// glass database (directory or single file), like libxapian's xapian-check.
+//
+//	usage: xapian-check [-v] DATABASE_DIRECTORY|SINGLE_FILE
+//
+//	exit status 0 when no errors were found, 1 otherwise.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/unphp/go-xapian/glass"
+)
+
+func main() {
+	verbose := false
+	var path string
+	for _, a := range os.Args[1:] {
+		switch a {
+		case "-v", "--verbose":
+			verbose = true
+		case "-h", "--help":
+			fmt.Println("usage: xapian-check [-v] DATABASE_DIRECTORY|SINGLE_FILE")
+			return
+		default:
+			path = a
+		}
+	}
+	if path == "" {
+		fmt.Fprintln(os.Stderr, "usage: xapian-check [-v] DATABASE_DIRECTORY|SINGLE_FILE")
+		os.Exit(2)
+	}
+	n, err := glass.Check(path, &glass.CheckOptions{Verbose: verbose, Out: os.Stdout})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "xapian-check: %v\n", err)
+		os.Exit(2)
+	}
+	if n > 0 {
+		os.Exit(1)
+	}
+}

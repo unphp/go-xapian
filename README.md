@@ -337,6 +337,7 @@ differential tests against libxapian in this repository (see *Parity evidence*).
    sends per-table files, and it likewise treats a single-file database as
    read-only.
 9. **Other backends.**  No in-memory or honey backend, no `WritableDatabase`
+10. **Check tool — implemented.** `glass.Check` / `cmd/xapian-check` is the equivalent of native `xapian-check`: block-by-block B-tree invariants for all six tables plus cross-checks between postlist and termlist, positions and termlists, value streams and their statistics, and the version statistics against the document length table (TECHNICAL.md §8.1b).
    over a remote for the `net/rpc` transport.
 
 ### Beyond Xapian (extensions, not in the original)
