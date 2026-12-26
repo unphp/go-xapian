@@ -1,0 +1,8 @@
+# build artefacts
+/bin/
+*.test
+*.exe
+# scratch databases produced by benchmarks / manual runs
+*.db/
+*.glass/
+/gx.meta

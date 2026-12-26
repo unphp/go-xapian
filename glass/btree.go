@@ -1,0 +1,623 @@
+package glass
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+)
+
+// ErrDatabaseModified is returned when a read-only handle needs a block that
+// a newer revision has already reclaimed and rewritten: the equivalent of
+// Xapian::DatabaseModifiedError.  Callers should reopen the database and
+// retry the operation.
+var ErrDatabaseModified = errors.New("glass: database modified")
+
+// B-tree block layout (glass_table.h):
+//
+//	revision(4 BE) level(1) max_free(2 BE) total_free(2 BE) dir_end(2 BE) o1 o2 ... <gap> items...
+//
+// All multi-byte header/item fields are big-endian on disk (Xapian's
+// wordaccess.h byte-swaps on little-endian hosts), matching libxapian.
+//
+// The directory holds 2-byte offsets to the items, ordered by key.  A leaf
+// item is  I(2) K(1) key K  [X(2)] tag ; I holds the item size in its low 13
+// bits and the flags compressed / last-component / first-component in its top
+// three bits; X (the component counter) is present on every component but the
+// first.  A branch item is  block(4 BE) K(1) key K X(2 BE).
+const (
+	dirStart        = 11
+	iCompressedBit  = 0x80
+	iLastBit        = 0x40
+	iFirstBit       = 0x20
+	itemSizeMask    = 0xffff &^ ((iCompressedBit | iLastBit | iFirstBit) << 8)
+	maxKeyLen       = 255
+	levelFreelist   = 254
+	bytesPerBlockNo = 4
+)
+
+// Table is a read-only glass B-tree.
+type Table struct {
+	f          *os.File
+	blockSize  int
+	level      int
+	root       uint32
+	sequential bool
+	fake       bool
+	revision   uint32
+	blockCache map[uint32][]byte
+	name       string
+	// noClose marks a table that shares the database file with the other
+	// tables of a single-file database; Close must leave it open.
+	noClose bool
+	// checkRevision enables the stale-block check for read-only handles: a
+	// block written by a revision newer than the snapshot means the writer
+	// has reclaimed it (libxapian's throw_overwritten).
+	checkRevision bool
+	// reader, when set, supplies block reads (a Writer's cursor reads
+	// through the writer's dirty blocks and bounded cache instead of the
+	// read-only blockCache).
+	reader func(n uint32) ([]byte, error)
+}
+
+// OpenTable opens <dir>/<name>.glass with the root information from the
+// version file.  A table with a fake root is empty and needs no file.
+func OpenTable(dir string, tableID int, root RootInfo, revision uint32) (*Table, error) {
+	name := TableFiles[tableID]
+	t := &Table{blockSize: root.BlockSize, level: root.Level, root: root.Root,
+		sequential: root.Sequential, fake: root.FakeRoot, revision: revision,
+		blockCache: map[uint32][]byte{}, name: name, checkRevision: true}
+	if t.blockSize == 0 {
+		t.blockSize = DefaultBlockSize
+	}
+	if t.fake {
+		return t, nil
+	}
+	f, err := os.Open(fmt.Sprintf("%s/%s.glass", dir, name))
+	if err != nil {
+		return nil, err
+	}
+	t.f = f
+	return t, nil
+}
+
+// Close releases the underlying file (unless it is shared by a single-file
+// database, whose owner closes it).
+func (t *Table) Close() error {
+	if t.f != nil && !t.noClose {
+		return t.f.Close()
+	}
+	return nil
+}
+
+// OpenTableFromFile opens one table of a single-file glass database: the
+// tables all live in the same file and their block numbers are global to it,
+// so block n is at n*blockSize.  Close on the returned table does not close
+// f; the caller owns it.
+func OpenTableFromFile(f *os.File, tableID int, root RootInfo, revision uint32) (*Table, error) {
+	t := &Table{blockSize: root.BlockSize, level: root.Level, root: root.Root,
+		sequential: root.Sequential, fake: root.FakeRoot, revision: revision,
+		blockCache: map[uint32][]byte{}, name: TableFiles[tableID], f: f,
+		noClose: true, checkRevision: true}
+	if t.blockSize == 0 {
+		t.blockSize = DefaultBlockSize
+	}
+	return t, nil
+}
+
+// Name returns the table's file name.
+func (t *Table) Name() string { return t.name }
+
+// Empty reports whether the table has no entries (fake root).
+func (t *Table) Empty() bool { return t.fake }
+
+// readBlock returns a copy of block n.
+func (t *Table) readBlock(n uint32) ([]byte, error) {
+	if t.reader != nil {
+		return t.reader(n)
+	}
+	if b, ok := t.blockCache[n]; ok {
+		return b, nil
+	}
+	buf := make([]byte, t.blockSize)
+	if _, err := t.f.ReadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
+		return nil, fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
+	}
+
+	if int(buf[4]) == levelFreelist {
+		return nil, fmt.Errorf("glass: %s: block %d is a freelist block", t.name, n)
+	}
+	if t.checkRevision && revisionOf(buf) > t.revision {
+		return nil, fmt.Errorf("%w: %s block %d has revision %d, snapshot is revision %d",
+			ErrDatabaseModified, t.name, n, revisionOf(buf), t.revision)
+	}
+	if len(t.blockCache) < 64 {
+		t.blockCache[n] = buf
+	}
+	return buf, nil
+}
+
+// readAnyBlock is readBlock without the freelist check, for the free list
+// itself.
+func (t *Table) readAnyBlock(n uint32) ([]byte, error) {
+	if b, ok := t.blockCache[n]; ok {
+		return b, nil
+	}
+	buf := make([]byte, t.blockSize)
+	if _, err := t.f.ReadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
+		return nil, fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
+	}
+	if len(t.blockCache) < 64 {
+		t.blockCache[n] = buf
+	}
+	return buf, nil
+}
+
+func revisionOf(b []byte) uint32   { return binary.BigEndian.Uint32(b) }
+func levelOf(b []byte) int         { return int(b[4]) }
+func dirEnd(b []byte) int          { return int(binary.BigEndian.Uint16(b[9:])) }
+func dirEntry(b []byte, c int) int { return int(binary.BigEndian.Uint16(b[c:])) }
+
+// leafItem describes one leaf item.
+type leafItem struct {
+	p    []byte // block
+	off  int    // item offset within the block
+	size int
+	key  []byte
+	comp int
+}
+
+func leafItemAt(p []byte, c int) leafItem {
+	off := dirEntry(p, c)
+	i := int(binary.BigEndian.Uint16(p[off:]))
+	size := (i & itemSizeMask) + 3
+	klen := int(p[off+2])
+	comp := 1
+	keyStart := off + 3
+	// A continuation component carries its counter right after the key; the
+	// null-key entry of a non-fake root has no flags and no such field.
+	if (i>>8)&iFirstBit == 0 && size >= klen+3+2 && keyStart+klen+2 <= len(p) {
+		comp = int(binary.BigEndian.Uint16(p[keyStart+klen:]))
+	}
+	return leafItem{p: p, off: off, size: size, key: p[keyStart : keyStart+klen], comp: comp}
+}
+
+// hasComponentField reports whether the item carries the 2-byte component
+// counter, i.e. it is a continuation component with tag space reserved for
+// it.  The null-key entry glass keeps in every root carries no flags at all.
+func (it leafItem) hasComponentField() bool {
+	return it.p[it.off]&iFirstBit == 0 && it.size > len(it.key)+3
+}
+
+func (it leafItem) firstComponent() bool { return it.p[it.off]&iFirstBit != 0 }
+func (it leafItem) lastComponent() bool  { return it.p[it.off]&iLastBit != 0 }
+func (it leafItem) compressed() bool     { return it.p[it.off]&iCompressedBit != 0 }
+
+// chunk returns the tag bytes held by this component.
+func (it leafItem) chunk() []byte {
+	cd := len(it.key) + 3
+	if !it.firstComponent() {
+		cd += 2
+	}
+	return it.p[it.off+cd : it.off+it.size]
+}
+
+// branchItem describes one branch (internal node) item.
+type branchItem struct {
+	block uint32
+	key   []byte
+	comp  int
+}
+
+func branchItemAt(p []byte, c int) branchItem {
+	off := dirEntry(p, c)
+	klen := int(p[off+bytesPerBlockNo])
+	keyStart := off + bytesPerBlockNo + 1
+	return branchItem{
+		block: binary.BigEndian.Uint32(p[off:]),
+		key:   p[keyStart : keyStart+klen],
+		comp:  int(binary.BigEndian.Uint16(p[keyStart+klen:])),
+	}
+}
+
+// compareKeys orders (key, component) pairs as glass does.
+func compareKeys(a []byte, aComp int, b []byte, bComp int) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	if d := bytes.Compare(a[:n], b[:n]); d != 0 {
+		return d
+	}
+	if d := len(a) - len(b); d != 0 {
+		return d
+	}
+	return aComp - bComp
+}
+
+func (it leafItem) compare(key []byte, comp int) int { return compareKeys(it.key, it.comp, key, comp) }
+func (it branchItem) compare(key []byte, comp int) int {
+	return compareKeys(it.key, it.comp, key, comp)
+}
+
+// Cursor positions within a table.  It is not safe for concurrent use.
+type Cursor struct {
+	t     *Table
+	stack []cursorLevel
+	// valid reports whether the cursor is positioned on an item.
+	valid bool
+	// beforeFirst is set by Rewind: the next Next() call moves onto the first
+	// entry (an unpositioned cursor never becomes valid through Next()).
+	beforeFirst bool
+}
+
+type cursorLevel struct {
+	n uint32
+	p []byte
+	c int
+}
+
+// Cursor returns a new unpositioned cursor.
+func (t *Table) Cursor() *Cursor { return &Cursor{t: t} }
+
+// Rewind positions before the first entry; use Next to visit entries in key order.
+func (c *Cursor) Rewind() error {
+	if c.t.fake {
+		c.valid = false
+		c.beforeFirst = false
+		return nil
+	}
+	p, err := c.t.readBlock(c.t.root)
+	if err != nil {
+		return err
+	}
+	if levelOf(p) != c.t.level {
+		return fmt.Errorf("glass: %s: root block %d has level %d, want %d", c.t.name, c.t.root, levelOf(p), c.t.level)
+	}
+	// Cursor layout follows libxapian's C[0..level]: stack[0] is the leaf and
+	// stack[level] the root.  Walk down from the root to the leftmost leaf.
+	path := []cursorLevel{{n: c.t.root, p: p, c: dirStart}}
+	for j := c.t.level; j > 0; j-- {
+		top := &path[len(path)-1]
+		child := branchItemAt(top.p, top.c).block
+		cp, err := c.t.readBlock(child)
+		if err != nil {
+			return err
+		}
+		if levelOf(cp) != j-1 {
+			return fmt.Errorf("glass: %s: block %d has level %d, want %d", c.t.name, child, levelOf(cp), j-1)
+		}
+		if j-1 == 0 {
+			// Leaf: position before its first item.
+			path = append(path, cursorLevel{n: child, p: cp, c: dirStart - 2})
+		} else {
+			path = append(path, cursorLevel{n: child, p: cp, c: dirStart})
+		}
+	}
+	if c.t.level == 0 {
+		path[0].c = dirStart - 2
+	}
+	// Reverse so that index 0 is the leaf.
+	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+		path[i], path[j] = path[j], path[i]
+	}
+	c.stack = append(c.stack[:0], path...)
+	c.valid = false
+	c.beforeFirst = true
+	return nil
+}
+
+// findGE positions the cursor on the first item with (key, component 1) >=
+// (key, 1), or after the end.  It reports whether an exact key match exists.
+func (c *Cursor) findGE(key []byte) (bool, error) {
+	c.beforeFirst = false
+	if c.t.fake {
+		c.valid = false
+		return false, nil
+	}
+	truncated := len(key) > maxKeyLen
+	if truncated {
+		// Position on the truncated form but never report an exact match
+		// (GlassCursor::find_entry forces found = false for oversized keys).
+		key = key[:maxKeyLen]
+	}
+	p, err := c.t.readBlock(c.t.root)
+	if err != nil {
+		return false, err
+	}
+	// Root at index level, leaf at index 0 (libxapian's C[0..level]).
+	path := make([]cursorLevel, 0, c.t.level+1)
+	path = append(path, cursorLevel{n: c.t.root, p: p})
+	for j := c.t.level; j > 0; j-- {
+		top := &path[len(path)-1]
+		top.c = findInBranch(top.p, key)
+		child := branchItemAt(top.p, top.c).block
+		cp, err := c.t.readBlock(child)
+		if err != nil {
+			return false, err
+		}
+		if levelOf(cp) != j-1 {
+			return false, fmt.Errorf("glass: %s: block %d has level %d, want %d", c.t.name, child, levelOf(cp), j-1)
+		}
+		path = append(path, cursorLevel{n: child, p: cp})
+	}
+	leaf := &path[len(path)-1]
+	idx, exact := findInLeaf(leaf.p, key)
+	leaf.c = idx
+	if truncated {
+		exact = false
+	}
+	// Reverse: path[0] is the leaf.
+	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+		path[i], path[j] = path[j], path[i]
+	}
+	c.stack = append(c.stack[:0], path...)
+	c.valid = true
+	if !exact && idx < dirStart {
+		// The search key precedes every item in the leaf the (possibly
+		// truncated) branch key led us to: the last key <= the search key
+		// is the last item of the previous leaf.  GlassCursor::find_entry
+		// steps back with prev() exactly here.
+		c.stack[0].c = dirStart
+		if err := c.Prev(); err != nil {
+			return false, err
+		}
+		if !c.valid {
+			return false, nil
+		}
+	}
+	return exact, nil
+}
+
+// findInBranch returns the directory index of the last branch item whose
+// key is <= key (ties resolved on the component counter, search component 1).
+func findInBranch(p []byte, key []byte) int {
+	end := dirEnd(p)
+	lo, hi := dirStart, end
+	for hi-lo > 2 {
+		mid := lo + ((hi-lo)/4)*2
+		if branchItemAt(p, mid).compare(key, 1) <= 0 {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+// findInLeaf returns the directory offset of the last leaf item <= (key,
+// component 1), and whether that item is an exact match.  Like libxapian's
+// find_in_leaf it returns dirStart-2 when the key precedes every item in the
+// block: a truncated branch separator can route the search to a leaf whose
+// first key is larger than the search key, and the real predecessor then
+// lives in the previous leaf (see the callers, which step back).
+func findInLeaf(p []byte, key []byte) (int, bool) {
+	end := dirEnd(p)
+	lo, hi := dirStart-2, end // directory entries are at dirStart + 2k
+	exact := false
+	for hi-lo > 2 {
+		mid := lo + ((hi-lo)/4)*2
+		if mid < dirStart {
+			mid = dirStart
+		}
+		r := leafItemAt(p, mid).compare(key, 1)
+		if r < 0 {
+			lo = mid
+		} else if r > 0 {
+			hi = mid
+		} else {
+			return mid, true
+		}
+	}
+	// The final two candidates are lo (possibly dirStart-2) and hi (which
+	// may be the directory end).
+	if hi < end && leafItemAt(p, hi).compare(key, 1) == 0 {
+		return hi, true
+	}
+	if lo >= dirStart && leafItemAt(p, lo).compare(key, 1) == 0 {
+		exact = true
+	}
+	return lo, exact
+}
+
+// FindGE positions the cursor on the first item with key >= key and reports
+// whether an exact match exists.  When false the cursor is on the next
+// greater entry (or invalid past the end).
+func (c *Cursor) FindGE(key []byte) (bool, error) { return c.findGE(key) }
+
+// Valid reports whether the cursor is positioned on an entry.
+func (c *Cursor) Valid() bool { return c.valid }
+
+// Key returns the key of the current item.
+func (c *Cursor) Key() []byte {
+	if !c.valid {
+		return nil
+	}
+	return leafItemAt(c.stack[0].p, c.stack[0].c).key
+}
+
+// Next advances to the next key (skipping tag continuation components).
+func (c *Cursor) Next() error {
+	if !c.valid && !c.beforeFirst {
+		return nil
+	}
+	c.beforeFirst = false
+	c.valid = true
+	for {
+		if err := c.nextItem(); err != nil {
+			return err
+		}
+		if !c.valid {
+			return nil
+		}
+		it := leafItemAt(c.stack[0].p, c.stack[0].c)
+		// Stop on the first component of a key, or on the null-key entry
+		// that starts every non-fake root (it carries no flags at all).
+		if it.firstComponent() || !it.hasComponentField() {
+			return nil
+		}
+	}
+}
+
+// nextItem advances by one item, possibly a continuation component.
+func (c *Cursor) nextItem() error {
+	j := 0
+	for {
+		top := &c.stack[j]
+		c2 := top.c + 2
+		if c2 < dirEnd(top.p) {
+			top.c = c2
+			break
+		}
+		// Move to the next entry in the parent, then descend to its first child.
+		j++
+		if j >= len(c.stack) {
+			c.valid = false
+			return nil
+		}
+	}
+	// Descend to the leftmost leaf under the new position at level j.
+	for ; j > 0; j-- {
+		parent := c.stack[j]
+		child := branchItemAt(parent.p, parent.c).block
+		cp, err := c.t.readBlock(child)
+		if err != nil {
+			return err
+		}
+		c.stack[j-1] = cursorLevel{n: child, p: cp, c: dirStart}
+	}
+	c.valid = true
+	return nil
+}
+
+// Prev steps back to the previous item (which may be a continuation
+// component of the previous key; use PrevKey to move between keys).
+func (c *Cursor) Prev() error {
+	if !c.valid {
+		return nil
+	}
+	j := 0
+	for {
+		top := &c.stack[j]
+		if top.c > dirStart {
+			top.c -= 2
+			break
+		}
+		j++
+		if j >= len(c.stack) {
+			c.valid = false
+			return nil
+		}
+	}
+	// Descend to the rightmost leaf under the new position at level j.
+	for ; j > 0; j-- {
+		parent := c.stack[j]
+		child := branchItemAt(parent.p, parent.c).block
+		cp, err := c.t.readBlock(child)
+		if err != nil {
+			return err
+		}
+		c.stack[j-1] = cursorLevel{n: child, p: cp, c: dirEnd(cp) - 2}
+	}
+	c.valid = true
+	return nil
+}
+
+// PrevKey moves to the last component of the previous key.
+func (c *Cursor) PrevKey() error {
+	if !c.valid {
+		return nil
+	}
+	for {
+		if err := c.Prev(); err != nil {
+			return err
+		}
+		if !c.valid {
+			return nil
+		}
+		if leafItemAt(c.stack[0].p, c.stack[0].c).lastComponent() {
+			// Walk back to the first component of that key.
+			for !leafItemAt(c.stack[0].p, c.stack[0].c).firstComponent() {
+				if err := c.Prev(); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+}
+
+// Tag returns the full tag of the current key.  The cursor must be on the
+// key's first component; afterwards it is left on the last component.
+func (c *Cursor) Tag() ([]byte, error) {
+	if !c.valid {
+		return nil, nil
+	}
+	it := leafItemAt(c.stack[0].p, c.stack[0].c)
+	if !it.firstComponent() {
+		if !it.hasComponentField() {
+			// The null-key entry: an item with no flags and no tag.
+			return nil, nil
+		}
+		// The cursor is on a continuation component (which is where FindGE
+		// lands when the key is not found exactly).  libxapian's read_tag
+		// steps back to the first component lazily; re-find the key, whose
+		// exact match is its first component.
+		found, err := c.findGE(it.key)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("glass: %s: Tag() called on a continuation component", c.t.name)
+		}
+		it = leafItemAt(c.stack[0].p, c.stack[0].c)
+	}
+	if it.lastComponent() && !it.compressed() {
+		return append([]byte(nil), it.chunk()...), nil
+	}
+	var raw []byte
+	raw = append(raw, it.chunk()...)
+	for !it.lastComponent() {
+		if err := c.nextItem(); err != nil {
+			return nil, err
+		}
+		if !c.valid {
+			return nil, fmt.Errorf("glass: %s: unexpected end of table inside a tag", c.t.name)
+		}
+		it = leafItemAt(c.stack[0].p, c.stack[0].c)
+		raw = append(raw, it.chunk()...)
+	}
+	if !it.compressed() {
+		return raw, nil
+	}
+	return rawInflate(raw)
+}
+
+// Get returns the tag for an exact key, or nil when absent.
+func (c *Cursor) Get(key []byte) ([]byte, bool, error) {
+	found, err := c.findGE(key)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	tag, err := c.Tag()
+	return tag, true, err
+}
+
+// Get is a convenience for a one-off exact lookup.
+func (t *Table) Get(key []byte) ([]byte, bool, error) {
+	return t.Cursor().Get(key)
+}
+
+// rawInflate decompresses a raw deflate stream (zlib windowBits = -15).
+func rawInflate(data []byte) ([]byte, error) {
+	fr := flate.NewReader(bytes.NewReader(data))
+	defer fr.Close()
+	out, err := io.ReadAll(fr)
+	if err != nil {
+		return nil, fmt.Errorf("glass: %s: corrupt compressed tag: %w", "table", err)
+	}
+	return out, nil
+}

@@ -1,0 +1,381 @@
+# go-xapian-pure
+
+**English** | [简体中文](README.zh-CN.md)
+
+A **pure-Go, cgo-free reimplementation** of the [../go-xapian](../go-xapian) Xapian search-engine binding. The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
+
+- **Module path:** `github.com/unphp/go-xapian` (same as the cgo version; switch a consumer's `replace` directive to this directory and no import or call site changes)
+- **License:** GPL-2.0-or-later (see [LICENSE](LICENSE)). This module contains no Xapian/libxapian source code; behavioral parity was verified against libxapian's *outputs* only.
+
+**Technical maintenance documentation (Chinese):** [docs/TECHNICAL.md](docs/TECHNICAL.md) — package layers, glass on-disk layout and B-tree, write/read paths, BM25 and query evaluation, replication, verification methodology, and a point-by-point check of common Xapian claims.
+
+## Relationship to the cgo original
+
+| | `../go-xapian` (untouched) | `go-xapian-pure` (this directory) |
+|---|---|---|
+| Implementation | cgo + C++ shim + libxapian.so + libstdc++ | pure Go |
+| Build | g++, Xapian headers/libs, rpath, LD_LIBRARY_PATH | `CGO_ENABLED=0 go build ./...` |
+| On-disk format | Xapian glass (`*.glass`) | own format by default; glass read/write via `OpenGlass`/`CreateGlass` |
+| Public API | `github.com/unphp/go-xapian` | original API kept (drop-in), plus spelling/synonyms/ESet/sharding/remote |
+| Portability | toolchain-bound Linux builds | verified: linux/amd64, linux/arm64, windows/amd64, darwin/arm64, freebsd/amd64 |
+
+> Databases created with `OpenWritable`/`Create` use this package's own format (not glass). Glass databases — including existing ones — are opened with `OpenGlass`/`Open` and written with `CreateGlass`/`OpenWritableGlass`; see *Differences from the original Xapian*, item 2.
+
+## Parity evidence
+
+1. **Stemming:** differential-tested against libxapian 2.2.1's own `Stem("english")` on **59,258 words → 0 mismatches**. 167 golden vectors extracted from real Xapian are embedded in `stemmer_test.go`, covering every Porter2 rule family (exceptions, steps 0–5, region prefixes, dying/flying-style y-ing specials, -logy handling, short-syllable edges).
+2. **API/semantics:** the original module's full test suite (`xapian_test.go` — indexing, ranked search, BM25 ordering, delete/replace, read-only enforcement, concurrency, TermGenerator, prefixes, value-slot sorting…) passes **verbatim, unmodified**.
+3. **sortable_serialise/unserialise:** byte-for-byte identical to Xapian (±Inf/NaN, negative zero, extremes); oracle hex vectors embedded in tests; the consumer's PHP-parity assertions pass too.
+4. **Real end-to-end consumer:** a full copy of `ppos-searchd` with only its `replace` repointed here builds and passes **its entire test suite** under `CGO_ENABLED=0` — including Chinese product search (wildcards, prefix filters, value-slot ordering, pagination) and the unique-term upsert write pipeline.
+5. **Query syntax:** Xapian QueryParser features implemented and unit-tested at AST level plus randomized fuzzing: boolean operators with precedence, lovehate `+`/`-`, quoted phrases, field prefixes, right truncation (`FLAG_WILDCARD`), glob `*`/`?`, fuzzy `~N`, CJK n-grams, stemming strategies (STEM_SOME prefers Z-stemmed database terms).
+6. **Spelling, synonyms, ESet/facets, sharding:** covered by dedicated tests (`extras_test.go`, `eset_test.go`, `multidb_test.go`, `remote_test.go`). ESet uses Xapian's probabilistic expansion formula (default scheme `prob`, `expand_k=1`) and BO1; its weights for the test corpus match libxapian 2.2.1 exactly. Spelling suggestions were also compared with libxapian on a 21-word dictionary (18 queries, identical results). `ValueCountMatchSpy` counts value-slot facets for all matching documents.
+
+### Parity audit against libxapian 2.2.1
+
+The following differences were found and fixed while auditing against a locally
+built libxapian 2.2.1 (Snowball/generated source included):
+
+- **Score ordering:** equal-weight results are now ordered by docid **ascending** (Xapian's default `Enquire::ASCENDING`); previously they were descending.
+- **Wildcard / fuzzy / `SYN` weighting:** these now use Xapian's `OP_SYNONYM` combined-term weighting (independence-estimated termfreq, summed per-document wdf, one BM25 weight per group) instead of summing per-term weights. Weights match libxapian.
+- **Boolean semantics:** `foo NOT bar` is `AND_NOT`; unary `NOT` requires `FLAG_PURE_NOT` (otherwise it is a parse error); `-foo` alone means `foo` (love/hate rule); `+foo bar` builds `AND_MAYBE`; `AND_NOT`/`AND_MAYBE` contribute the right-hand weight (no 0.1 fudge).
+- **Positional queries:** `NEAR/ADJ` windows are `N` terms plus slop and default to a 10-term window; positional operators accept multi-term chains; positions are distinct (Xapian's `NEAR`/`PHRASE` semantics); `ADJ` and `NEAR/2` are supported.
+- **Query parsing:** implicit phrases from `. - / : \ @` punctuation; acronyms such as `U.S.A.`; digit infixes `3.14`; `AT&T`/`don't`/`C++`; `FLAG_PARTIAL` makes the final word a prefix wildcard (it does **not** tolerate trailing operators); field names are case-sensitive and only registered prefixes are consumed; unknown `field:word` is a phrase; `FLAG_NO_POSITIONS` degrades positional ops to AND; proper-noun stemming heuristic (`Running` vs `running`) implemented; fuzzy distances including fractional `foo~0.2`.
+- **Tokenization:** TermGenerator word extraction rewritten to match Xapian (`email@example.com`, dotted acronyms, infixes, `+`/`#` suffixes, CJK n-grams with positioned unigrams and non-positioned bigrams, no stem for digit-initial tokens).
+- **Spelling:** candidate filtering now uses Xapian's head/tail/bookend/trigram fragments, and single-character words are ignored. On a 5,000-word dictionary with 1,000 mutated/random queries, suggestions match libxapian on all 1,000.
+- **Stemmer:** `Stem` language names are now case-sensitive (like Xapian) and `en-gb`/`en-us`/`english-us` aliases were removed.
+- **ESet:** candidate collection now walks the RSet documents' term lists (`docterms` in the base segment) instead of scanning every term; weights match libxapian for `prob` and `bo1`.
+
+**The QueryParser is now a line-by-line port of libxapian 2.2.1's parser** (the lemon-generated LALR tables plus a port of `main_lex_loop`/`parse_term`). It is regression-tested against the **665 official vectors** extracted from libxapian's own `tests/api_queryparser.cc` (query string → expected AST description or error): **665/665 match**, covering boolean operators and precedence, love/hate, NEAR/ADJ with `/N`, phrases, field prefixes, FLAG_PURE_NOT, STEM_ALL/STEM_ALL_Z, fuzzy `~N`, FLAG_BOOLEAN_ANY_CASE, CJK n-grams and the native leniency rules (unclosed brackets/quotes are closed implicitly; a syntax error re-parses without boolean features, so `a NEAR b c` degrades to a word list and a lone `-foo` means `foo`). The previous hand-written recursive-descent parser disagreed with libxapian on a dozen input classes (see TECHNICAL.md §8.0).
+
+Verified numbers: 665/665 official QueryParser vectors, 59,258-word stemmer differential (0 mismatches), 52,529-value
+`sortable_serialise` differential (0 mismatches), 5,000-word/1,000-query spelling
+differential (0 mismatches), 105 query-parser/search cases against libxapian
+(only the count-label text differs; hit sets and weights match), plus the
+tokenizer cases in `tokenizer_test.go`.
+
+### Performance audit
+
+Microbenchmark on 10,000 documents × 12 terms (same corpus; libxapian 2.2.1
+built with `-O2`, pure Go built with the normal toolchain).  The evaluator was
+rewritten for this audit: postings lists are cached per handle, scoring uses
+dense docid-indexed accumulators from a `sync.Pool`, the per-term BM25 factor
+is computed once, top-K selection replaces the full sort, and positional queries
+intersect document sets before looking up positions.  Commits now compact
+automatically once the delta exceeds a quarter of the base (at least 1 MB), so a
+served database never replays deltas.
+
+| operation | libxapian | pure Go |
+||---|---|---|
+| index (10k docs, one commit) | 238 ms | 243 ms |
+| open read-only | 0.055 ms | 0.6 ms |
+| query `poker` (6,525 hits, top 10) | 0.14 ms | 0.10–0.14 ms |
+| query `poker AND bloomed` | 0.21 ms | 0.16 ms |
+| query `poker OR bloomed` | 0.20 ms | 0.20–0.31 ms |
+| phrase `"rinks poker"` | 0.04 ms | 0.07–0.19 ms |
+| wildcard `pok*` | 0.23 ms | 0.22 ms |
+| ESet (10 relevant docs) | 0.059 ms | 0.03 ms |
+
+Query latency is now in the same range as libxapian (single-term and AND are
+faster, OR/phrase vary within a factor of ~2–3 on a noisy desktop; absolute
+differences are tens of microseconds).  Before this audit the same queries took
+2.7–34 ms.
+
+Glass on-disk format equivalence (verified against libxapian 2.2.1 in this
+audit): for randomised operation scripts — adds, replaces, deletes, values in
+four slots, wdfs 0–40, positions, spelling, synonyms and metadata over
+hundreds of commits — the databases written by `glass` and by libxapian have
+**identical decoded content in all six tables** (every key and every
+decompressed tag: posting-list chunks, termlists, position lists, value streams
+including libxapian's chunk boundaries, spelling fragments, synonyms, metadata)
+and identical version statistics, and libxapian's own reader produces the same
+digest (documents, terms, positions, values, statistics) from either database.
+Raw block bytes are not required to match: tag compression streams and block
+packing are implementation details, and both databases pass `xapian-check`.  Twenty random
+scripts that commit after every operation had identical decoded keys and tags;
+twenty scripts that stage many operations per commit did too, except for
+value-statistics bounds that libxapian leaves looser (its staged-replacement
+path keeps a stale bound; both databases pass `xapian-check`, the Go bounds
+are tighter and valid).  Scripts with multi-chunk posting lists (thousands of
+entries, scattered deletes/replacements, whole chunks emptied, all postings
+removed) match libxapian's decoded keys and tags after every commit.  The audit fixed
+real defects this way: stale posting list continuation chunks (every database
+past 2,000 documents was corrupted on its next commit), an endless loop in the
+value-stream rebuild, overlapping value-stream chunks, a root-collapse bug in
+the B-tree, a leaf-lookup bug with truncated branch separator keys (value
+lookups missed entries once a slot's value stream spanned several chunks),
+dropped wdf-0 terms, non-monotone statistics and the absence of commit
+rollback; and staged documents now copy the caller's term/position slices and
+values map (reusing one terms slice across AddDocument calls used to mix
+documents' terms).
+
+Glass write-path performance (50,000 documents × 8–28 terms with values, one
+process, `-O1` libxapian vs pure Go, same machine; both benchmark programs
+precompute their term/value labels and reuse per-document scratch, so the
+figures measure the library, not the harness):
+
+| operation | libxapian | pure Go |
+|---|---|---|
+| index, commit every 1,000 docs | 1.56 s / 6 MB | 1.18 s / 25 MB |
+| index, commit every 100 docs | 1.78 s / 5 MB | 2.18 s / 20 MB |
+| open 50k-document database | 0.1 ms | 0.1 ms |
+| iterate 10 posting lists × 200 | 16 ms | 16 ms |
+| read 2,000 documents + values × 200 | 630 ms | 160 ms |
+| `OR` query, top 20 × 50 | 18.3 ms | 8.1 ms |
+
+(Re-measured 2026-12 on the same machine and 50k-document database, run serially at low priority.)
+
+The commit path now follows libxapian's incremental merge: only the chunks
+containing changed documents are rewritten (chunks before and after keep their
+bytes), the first chunk's termfreq/collectionfreq are updated in place, chunks
+are flushed at libxapian's 2000-byte entry-data rule, and pure appends use the
+`raw_append` shortcut (the old chunk's bytes are copied verbatim without being
+decoded).  A posting list is no longer loaded whole: entries are streamed from
+the old chunk to the new one, per-document term/position merges reuse scratch
+buffers, the writer keeps a small bounded block cache (48 blocks; evicted
+blocks are re-read from the file) instead of holding the whole table in
+memory, and the deflate encoders live in a free list that survives garbage
+collection.
+
+With the same lean harness, batch-1000 indexing is now faster than libxapian
+(0.96 s vs 1.27 s) and batch-100 indexing is within ~1.2× (2.18 s vs 1.78 s);
+peak RSS is 20–24 MB against libxapian's 5–6 MB (a trivial Go process already
+uses ~4 MB).  Measured with the original harness — which allocates a fresh
+term slice and concatenates strings per document inside the timed loop — this
+round's write-path changes took the Go backend from 1.72 s / 5.8 s and
+64–127 MB to 1.16 s / 2.39 s and 20–24 MB.  Reading is at parity or faster;
+the OR top-20 query is within ~10% (9.4 ms vs 8.7 ms).
+
+Replication benchmark (50,000-document, ~70 MB master, loopback, median of
+4 runs, repeated): full copy is in the same range for both implementations
+(about 20–30 ms; run-to-run noise dominates); an incremental sync of two
+changesets (2,050 new documents) takes about 7–9 ms with the native
+client+server and 8–10 ms with the Go client+server (process startup
+included).  The master takes no writer lock while copying, as libxapian, so
+writers do not stall behind a copy; a commit during a copy is repaired by the
+changeset chain.  Both directions stream: the master opens the changeset file
+once, reads only its header and sends the rest from that fd, the replica
+applies blocks straight from the network stream, and full-copy files are
+streamed to disk as well.
+
+### Remote protocol (Xapian wire compatible)
+
+`ServeXapianWire`, `ServeXapianWireStdio` and `ListenXapianWire` implement the
+**server** side of Xapian's remote protocol (version 47.0, the protocol of
+`xapian-progsrv` / `xapian-tcpsrv`).  `OpenRemoteXapian`,
+`OpenRemoteXapianWritable` and `OpenRemoteXapianProg` implement the **client**
+side (`Xapian::RemoteDatabase`).  Queries sent over this protocol are evaluated
+on the server and only the requested page is transferred, exactly as with
+Xapian's own remote backend.  `xapian-remoteserver -xapian [-writable]` exposes a
+database through it.
+
+Verified against a locally built libxapian 2.2.1 in both directions:
+
+- native `Xapian::Remote::open` (TCP and program/stdio) against the Go server:
+  database statistics, `allterms`, `termlist`, `postlist`, position lists,
+  documents and values, synonyms, paging, `MatchAll`, empty query, scale
+  weight, value-range queries and the QueryParser all work; MSet weights and
+  percentages are identical to a local search of the same data;
+- the Go client against a native `xapian-tcpsrv`: statistics, term lists,
+  posting lists, documents, synonyms and MSets (weights, bounds) are identical
+  to what the native client receives from the same server.
+
+The earlier `net/rpc` transport (`ServeRemote`, `OpenRemoteTCP`,
+`OpenRemoteProg`) is still available for Go-to-Go use.
+
+## Differences from the original Xapian (`../go-xapian`)
+
+The original wraps libxapian 2.2.1, so it inherits everything that library
+does.  This is the complete, current gap list.  "Verified" means checked by
+differential tests against libxapian in this repository (see *Parity evidence*).
+
+### Equivalent (verified)
+
+- BM25 weights and result ordering for AND / OR / AND_NOT / XOR / FILTER /
+  AND_MAYBE / SYNONYM / wildcard / fuzzy / phrase / NEAR / value sorting,
+  including the docid tie-break and synonym-style combined weighting.
+- QueryParser syntax and flags: boolean operators and precedence, love/hate
+  `+`/`-`, quoted and implicit phrases, prefixes, wildcards, fuzzy distances,
+  `FLAG_PARTIAL`, `FLAG_PURE_NOT`, `FLAG_NO_POSITIONS`,
+  `FLAG_CJK_NGRAM` (n-gram indexing of Chinese/Japanese/Korean text — Xapian's
+  own CJK strategy), stemming strategies and the proper-noun heuristic.
+- TermGenerator word breaking, the English (`en`/`english`) Porter2 stemmer
+  (59,258 words, 0 mismatches), `sortable_serialise` (52,529 values),
+  spelling suggestions (5,000-word dictionary, 1,000 queries) and ESet weights
+  (`prob` and `bo1`).
+- Query latency is in the same range as libxapian; indexing speed and ESet
+  are comparable (see *Performance audit*).
+- The Xapian remote wire protocol, both as server and as client (see
+  *Remote protocol*).
+
+### Not implemented — the original can do it, this package cannot
+
+1. **Non-English stemmers.**  libxapian ships 31 Snowball stemmers (arabic,
+   armenian, basque, catalan, danish, dutch, english/en, estonian, finnish,
+   french, german, greek, hindi, hungarian, indonesian, irish, italian,
+   lithuanian, nepali, norwegian, porter, portuguese, romanian, russian,
+   serbian, spanish, swedish, tamil, turkish, yiddish).  This package has
+   **English only**; the other 30 language names return
+   `InvalidArgumentError`.  This is the largest functional gap.  Plan: transpile
+   the Snowball-generated sources to Go on a small Go runtime and verify each
+   language with the same differential method used for English.
+2. **On-disk format — glass implemented.**  The `glass` package implements
+   libxapian's glass format (version 2016-03-14) in pure Go, both reading and
+   writing.  `OpenGlass`/`Open` search a database created by libxapian with
+   weights identical to libxapian's own search of it; `CreateGlass` /
+   `OpenWritableGlass` create and update databases that libxapian 2.2.1 opens
+   (`Xapian::Database`), that `xapian-check` reports as error-free, and whose
+   search weights, positions, values, synonyms, spelling, metadata and stemmed
+   terms round-trip through native Xapian.  Index maintenance follows
+   GlassWritableDatabase (chunked posting lists, the document length list,
+   prefix-compressed term lists, interpolative-coded positions, value streams
+   and statistics, the spelling fragment table); commits are atomic (new
+   blocks are written, the version file is renamed last) and the writer lock
+   (`flintlock`) is held so Go and native writers never overlap.  Verified:
+   12 revisions of random inserts/replaces/deletes on 2 KB blocks reproduce a
+   reference model exactly and libxapian reads every revision.  The default
+   `OpenWritable`/`Create` still write this package's own format (drop-in
+   compatible with existing pure-Go databases); use the `*Glass` functions for
+   glass.  `glass.Compact` and the `xapian-compact` command compact a
+   database like libxapian's tool: every table is rebuilt by sequential
+   insertion into a fresh revision-1 database with no free blocks and no
+   superseded revisions (`-f`/`-ff` fill blocks maximally, `-b` sets the
+   block size, `-k` keeps the UUID).  A database with seven revisions
+   compacts to exactly the size native `xapian-compact` produces (49,265
+   bytes) and `xapian-check` reports no errors; libxapian opens and searches
+   it.  Single-file databases (`xapian-compact --single-file`) are supported
+   too: `Open`/`OpenGlass` detect and open them read-only, as libxapian does
+   (a single-file database cannot be opened writable there either), and
+   `glass.Compact` with `CompactOptions{SingleFile: true}` or
+   `xapian-compact -s` writes them (block 0 is the version block, then all
+   tables with globally numbered blocks).  Verified: Go single-file output is
+   the same size as native `xapian-compact -s` output (40,960 bytes for a
+   six-document database, 57,344 bytes for the seven-revision one),
+   `xapian-check` reports no errors, and libxapian reads identical documents,
+   values and search weights from both.  A newly created
+   database is immediately a valid empty revision-0 database: the version
+   file and the eagerly created `postlist.glass`/`termlist.glass` files are
+   written at creation, exactly as libxapian's `DB_CREATE` leaves it, so
+   libxapian can open a database that has never been committed (verified with
+   `xapian-check`).  Read-only handles check block
+   revision numbers on access: a block reclaimed and rewritten by a newer
+   revision is reported as `DatabaseModifiedError`, as libxapian's
+   `throw_overwritten` does, so a search handle used while a writer commits
+   does not silently read a stale mix; call `Reopen` and retry.  The
+   replication master also takes no writer lock while sending a copy (as
+   libxapian does); a commit that lands during a copy is repaired by the
+   changeset chain, and a fresh copy is sent when a needed changeset is
+   missing or the database is replaced.  A 50,000-document database built through
+   successive commits (multi-level B-trees, value streams, posting-list and
+   value chunks, plus an empty commit) passes `xapian-check`; that stress test
+   exposed and fixed several write-cursor and B-tree branch-split bugs.
+3. **Weighting schemes.**  Only Xapian's default BM25 (k1=1, k2=0, k3=1,
+   b=0.5, min_normlen=0.5).  Missing: Bool, Trad, BM25+, BB2, LM, PL2, PL2+,
+   DLH, DPH, IfB2, IneB2, InL2, Coord, Dice, TfIdf, and user-defined
+   `Weight` subclasses; custom BM25 parameters are honoured only over the wire
+   protocol (k1, b, min_normlen).
+4. **Enquire features.** Implemented: collapsing (`SetCollapseKey`, with `Result.CollapseCount` and `GetUncollapsedMatchesEstimated`), percentage/weight cutoffs (`SetCutoff`), `SetCheckAtLeast` (this engine always evaluates every match, so the bounds are exact and the parameter does not change results), consistently on the Xapian wire protocol too; `Result.Percent` follows libxapian's `convert_to_percent`. Not implemented: `set_docid_order` (ascending only), time limits, sorters/`KeyMaker` (only single-slot `SetSortByValue`), `MatchDecider`/`ValueSetMatchDecider`, `PostingSource`; the only match spy is `ValueCountMatchSpy`. `MSet.GetMatchesEstimated()` returns the exact match count rather than Xapian's estimate (2657 vs estimated 3000 for the same AND query); the bounds are exact too.
+   no percent/weight thresholds, no `check_at_least`, no `set_docid_order`
+   (only the default ascending), no time limit, no sorters/`KeyMaker`
+   (only a single value-slot sort via `SetSortByValue`), no `MatchDecider` /
+   `ValueSetMatchDecider` document filters, no `PostingSource`, and only
+   `ValueCountMatchSpy` (other spies and spy serialisation are missing).
+   `MSet.GetMatchesEstimated()` is the exact match count, not Xapian's
+   estimate, so it can differ from the original (e.g. 2657 vs an estimate of
+   3000 for the same AND query); lower/upper bounds are exact too.
+5. **QueryParser / TermGenerator features.**  No stopper (stop-word list), no
+   `RangeProcessor` (date/number ranges such as `date:2020-01-01..2020-12-31`),
+   no `FieldProcessor`, no multi-word synonym groups
+   (`FLAG_AUTO_MULTIWORD_SYNONYMS` expands single terms only), no
+   `Query`/`MSet` (de)serialisation API other than the wire protocol, no
+   `reconstruct_text`.
+6. **Database / Document API surface.**  No `get_doclength_lower/upper_bound`,
+   `get_unique_terms`, `get_wdfdocmax`, `has_positions`, `get_uuid`,
+   `get/set_metadata`, value statistics (`get_value_freq` /
+   `get_value_lower_bound` / `get_value_upper_bound`), document termlist /
+   position iterators beyond `PositionList`, or writable transactions
+   (`begin_transaction` / `commit_transaction` / `cancel_transaction`).
+   `remove_posting` with positions and `Document::remove_term`-level edits are
+   missing.
+7. **Remote protocol.**  Server ignores `docid_order` other than the default,
+   collapsing, thresholds, match spies, `KeyMaker` sorters, metadata,
+   `reconstruct_text` and non-default BM25 k2/k3; the `net/rpc` transport is
+   read-only and speaks a private protocol.  Wildcard/synonym weights returned
+   by the Go server equal a local Xapian search, whereas Xapian's own server
+   returns halved weights for wildcard queries.
+8. **Replication (master → replica) — implemented.**  libxapian's
+   replication protocol (version 1.0) and changeset format (version 4) are
+   implemented in pure Go.  A writable glass database keeps changesets when
+   `SetMaxChangesets` (Xapian's `XAPIAN_MAX_CHANGESETS`) is set;
+   `glass.ServeReplication` / the `xapian-replicate-server` command serve
+   them (full copy first, then incremental changesets, falling back to a copy
+   when a replica is too far behind or belongs to another database);
+   `glass.Replica` is the client, keeping two slots (`replica_0`/`replica_1`)
+   and a `XAPIANDB` stub exactly like `Xapian::DatabaseReplica`.  Verified
+   against libxapian 2.2.1 tools in both directions: the native
+   `xapian-replicate` synchronises from a Go master (full copy and
+   incremental changesets) and opens the result; the Go client synchronises
+   from a native `xapian-replicate-server` master and applies native
+   changesets.  The `xapian-replicate` daemon is implemented with the native tool's
+   options and output (`-i` interval loop, `-r` reader-close time, `-t`
+   timeout, `-o` one-shot, `-f` force-copy, `-q`/`-v`, `-m` master name):
+   verbose output is byte-identical to the native tool and a daemon polled on
+   an interval catches up with master revisions without intervention.  The
+   client state machine matches libxapian: a new replica directory gets an
+   empty live database and a stub; changesets are applied to the live slot in
+   place (waiting the reader-close time between repeated applications in one
+   conversation); a copy whose footer revision has not been reached takes the
+   following changesets on the offline slot until it can go live; a copy
+   whose received database has the wrong UUID sets need-copy-next; protocol
+   and connection failures are retried by the daemon like
+   `Xapian::NetworkError`.  `ReplicationInfo` is complete on both sides
+   (changeset_count, fullcopy_count, changed): the client returns it from
+   `Replica.Replicate`, the server from `ServeReplicationWithInfo` (the
+   `DatabaseMaster` side), and differential runs against a native build give
+   identical counts for full copies, incremental changesets, no-ops,
+   fallback copies and UUID changes.  `glass.Replicator` is the library form.
+   Single-file databases cannot be replication masters or replicas: libxapian
+   sends per-table files, and it likewise treats a single-file database as
+   read-only.
+9. **Other backends.**  No in-memory or honey backend, no `WritableDatabase`
+   over a remote for the `net/rpc` transport.
+
+### Beyond Xapian (extensions, not in the original)
+
+- Multi-database sharding (`NewDatabase`, `AddDatabase`) implemented in Go,
+  read-only.
+- Chinese/Japanese/Korean: Xapian has **no CJK stemmer** (Snowball covers no
+  CJK language; `Stem("chinese")` is an error in libxapian too), so there is
+  nothing to match — the n-gram strategy above is the equivalent behaviour.
+- **Planned, not yet implemented: Chinese dictionary segmentation** as an
+  optional `TermGenerator`/`QueryParser` mode (word tokens such as
+  “怡宝 / 矿泉水 / 555ml” instead of n-grams).  It needs a segmentation
+  dictionary, which is not available offline; it will be opt-in so that the
+  default stays Xapian-compatible, and its index terms will not be
+  interchangeable with n-gram indexes.
+
+## Upgrade notes (2026-12: QueryParser now follows libxapian's grammar exactly)
+
+If your code relied on the previous hand-written parser, these behaviour changes are deliberate (libxapian 2.2.1 is the reference; see TECHNICAL.md §8.0):
+
+- `FILTER`, `AND MAYBE` and `PHRASE` are not keywords (libxapian has none of them) and are treated as ordinary words; the positional operators are `NEAR` and `ADJ`.
+- `NOT x` requires `FLAG_BOOLEAN|FLAG_PURE_NOT` and yields `(0 * <alldocuments>) AND_NOT x`; with only `FLAG_PURE_NOT`, `NOT` is a word; a missing operand gives `Syntax: <expression> NOT <expression>`.
+- Unclosed brackets/quotes and stray `)`/`"` no longer fail (they are closed implicitly); a missing operand (`a AND`, `AND a`) still fails.
+- After a syntax error the string is re-parsed without boolean features (native behaviour): `a NEAR b c` → `a OR near OR b OR c`; a lone `-foo` → `foo`.
+- `STEM_SOME` always produces the `Z`-stemmed term (no fallback to the raw word, as in libxapian).
+- Wildcard/fuzzy expansions with an empty prefix skip terms starting with an uppercase letter (`Z` stems, `X`-prefixed terms), and `FLAG_PARTIAL` expands to at most the 100 most frequent terms — as native; result sets may shrink accordingly.
+- Leading wildcards (`*`, `title:*`) only apply with `FLAG_WILDCARD_MULTI`, and a bare `*` is MatchAll; previously they matched every term with odd weights.
+- A field prefix now applies to a following bracket/quoted group: `title:(a OR b)`, `title:"a b"`.
+- Equal-weight results are ordered by ascending docid; boolean (wdf 0) terms weigh 0.
+
+## Known limitations
+
+- ESet expansion now uses RSet document term lists (`docterms` in the base segment) and falls back to a full scan only for databases created before that file existed. There is no `ExpandDecider` hook yet.
+- Spelling suggestions filter candidates with Xapian's fragment scheme but still compute edit distance over every fragment candidate (Xapian does the same per candidate); for very large dictionaries a query may read many candidates.
+- `FlagAutoMultiwordSynonyms` is accepted but expands single terms only; true multi-word synonym groups are not implemented.
+- Over the Xapian wire protocol the server ignores `docid_order` other than the default, collapsing, percent/weight thresholds, match spies, KeyMaker sorters (only value-slot sorting), metadata, `reconstruct_text` (returns empty) and non-default BM25 `k2`/`k3`.  Match spies on a remote `Enquire` only see the returned page.  Wildcard/synonym weights returned by the Go server equal a local Xapian search; Xapian's own remote server returns different (halved) weights for wildcard queries because its protocol does not carry the expanded terms' statistics.
+- Multi-database composites are read-only and take a snapshot of shard docid ranges when built; keep shards open and rebuild the composite if shard layouts change.
+- A read-only glass handle used while a writer is committing reports reclaimed blocks as `DatabaseModifiedError` (as libxapian does), but Go getters without an error result (`TermFrequency`, `AllTerms`, `Metadata`, `Spellings`, ...) cannot surface it and return their zero value; call `Reopen` and retry around concurrent writes when using those.
+- Positional `remove_posting`, Xapian glass-format interoperability, and non-English stemmers remain unimplemented.  The `net/rpc` transport is read-only; writes over the wire need the Xapian protocol (`-xapian -writable`).
+- Stemming covers English Porter2 only; other language codes return `InvalidArgumentError` like Xapian does for unknown languages.
+- `NEAR`/`PHRASE` rely on positions written by TermGenerator; documents built purely from `AddTerm` carry no positions.
+- `MSet.GetMatchesEstimated()` returns the exact match count (Xapian estimates on large corpora).

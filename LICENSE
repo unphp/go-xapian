@@ -1,0 +1,13 @@
+go-xapian is free software redistributed under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 2
+of the License, or (at your option) any later version.
+
+Full text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+(also shipped in most distributions as /usr/share/common-licenses/GPL-2).
+
+Why GPL: this binding links against libxapian, whose headers and library are
+distributed under GPLv2-or-later; C++ bindings that instantiate its templates
+and call its inline API are treated as derivative works by the project's
+licensing practice (the same reasoning applies to python-xapian and other
+Xapian language bindings).  If you need a different licensing arrangement for
+your product, consult the Xapian project / counsel before redistribution.

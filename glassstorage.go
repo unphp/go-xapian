@@ -1,0 +1,736 @@
+package xapian
+
+// Read-only storage over a libxapian glass database, built on the glass
+// package.  Values are decoded on demand and cached per handle; a glass
+// handle never modifies the database, which is what makes it safe to share a
+// database directory between this engine and libxapian processes.
+
+import (
+	"errors"
+	"os"
+	"sort"
+	"sync"
+
+	"github.com/unphp/go-xapian/glass"
+)
+
+// glassStorage implements storage (and the read-only optional capabilities)
+// on top of a glass database: a directory, or a single-file container
+// (xapian-compact --single-file), both of which are read-only for us.
+type glassStorage struct {
+	dir     string
+	single  *glass.SingleFile // non-nil for a single-file database
+	version *glass.Version
+	tables  [glass.NumTables]*glass.Table
+
+	mu        sync.RWMutex
+	postCache map[string]*glass.PostingList
+	docCache  map[uint32]*docRecord
+	terms     []string
+	termMu    sync.Mutex
+
+	docLens map[uint32]uint32
+	// docLensLoaded caches loadDocLens' outcome; readers are serialised by
+	// lockedGlassStorage so no sync.Once is needed (and a failed load must
+	// not be cached as "no documents").
+	docLensLoaded bool
+	docLensErr    error
+}
+
+var _ storage = (*glassStorage)(nil)
+var _ docLenProvider = (*glassStorage)(nil)
+var _ docTermsProvider = (*glassStorage)(nil)
+var _ positionLister = (*glassStorage)(nil)
+var _ extraStorage = (*glassStorage)(nil)
+var _ reopener = (*glassStorage)(nil)
+
+// openGlassStorage opens the glass database at path read-only.  path may be
+// a database directory or a single-file glass database.
+func openGlassStorage(path string) (storage, error) {
+	gs := &glassStorage{dir: path, postCache: map[string]*glass.PostingList{},
+		docCache: map[uint32]*docRecord{}}
+	if glass.IsSingleFile(path) {
+		sf, err := glass.OpenSingleFile(path)
+		if err != nil {
+			if err == glass.ErrNotSingleFile {
+				return nil, newError("DatabaseFormatError", "database at %q is not a glass database", path)
+			}
+			return nil, newError("DatabaseOpeningError", "%v", err)
+		}
+		gs.single = sf
+	}
+	if err := gs.open(); err != nil {
+		if gs.single != nil {
+			_ = gs.single.Close()
+		}
+		return nil, err
+	}
+	return &lockedGlassStorage{glassStorage: gs}, nil
+}
+
+func (gs *glassStorage) open() error {
+	if gs.single != nil {
+		v := gs.single.Version()
+		gs.version = v
+		for id := 0; id < glass.NumTables; id++ {
+			t, err := gs.single.Table(id)
+			if err != nil {
+				gs.closeTables()
+				return newError("DatabaseOpeningError", "%v", err)
+			}
+			gs.tables[id] = t
+		}
+		return nil
+	}
+	v, err := glass.ReadVersionFile(gs.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return newError("DatabaseNotFoundError", "Database at %q not found", gs.dir)
+		}
+		if err == glass.ErrNoVersion {
+			return newError("DatabaseFormatError", "database at %q has no iamglass file", gs.dir)
+		}
+		return newError("DatabaseOpeningError", "%v", err)
+	}
+	gs.version = v
+	for id := 0; id < glass.NumTables; id++ {
+		t, err := glass.OpenTable(gs.dir, id, v.Roots[id], v.Revision)
+		if err != nil {
+			gs.closeTables()
+			return newError("DatabaseOpeningError", "%v", err)
+		}
+		gs.tables[id] = t
+	}
+	return nil
+}
+
+func (gs *glassStorage) closeTables() {
+	for id, t := range gs.tables {
+		if t != nil {
+			_ = t.Close()
+			gs.tables[id] = nil
+		}
+	}
+}
+
+// glassReadError maps a glass read error to the public Xapian error type: a
+// block reclaimed by a newer revision is DatabaseModifiedError (callers
+// should reopen and retry), anything else is treated as corruption.
+func glassReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, glass.ErrDatabaseModified) {
+		return newError("DatabaseModifiedError", "%v", err)
+	}
+	return newError("DatabaseCorruptError", "%v", err)
+}
+
+// ---------- statistics ----------
+
+func (gs *glassStorage) DocCount() uint32 { return gs.version.DocCount }
+
+func (gs *glassStorage) NextDocID() uint32 { return gs.version.LastDocID + 1 }
+
+func (gs *glassStorage) TotalDocLen() uint64 { return gs.version.TotalLen }
+
+func (gs *glassStorage) AvgDocLen() float64 {
+	n := gs.version.DocCount
+	if n == 0 {
+		return 0
+	}
+	return float64(gs.version.TotalLen) / float64(n)
+}
+
+// ---------- term dictionary ----------
+
+// TermInfo returns a term's frequencies.  Glass keeps them in the posting
+// list header, so this is a cached posting-list decode.
+func (gs *glassStorage) TermInfo(term string) (termInfo, bool) {
+	pl, err := gs.postingList(term)
+	if err != nil || pl == nil {
+		return termInfo{}, false
+	}
+	return termInfo{DocFreq: pl.TermFreq, TotalWdf: pl.CollectionFreq}, pl.TermFreq > 0
+}
+
+// postingList decodes and caches the posting list of term.
+// postingList decodes and caches the posting list of term.  Callers hold the
+// handle lock (see lockedGlassStorage); no nested locking here, because the
+// lock is an RWMutex and Reopen takes it exclusively.
+func (gs *glassStorage) postingList(term string) (*glass.PostingList, error) {
+	if pl, ok := gs.postCache[term]; ok {
+		return pl, nil
+	}
+	pl, err := glass.ReadPostingList(gs.tables[glass.Postlist], term)
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	gs.postCache[term] = pl
+	return pl, nil
+}
+
+// AllTerms lists every term of the postlist table in order.
+func (gs *glassStorage) AllTerms() []string {
+	gs.termMu.Lock()
+	defer gs.termMu.Unlock()
+	if gs.terms != nil {
+		return gs.terms
+	}
+	var terms []string
+	c := gs.tables[glass.Postlist].Cursor()
+	if err := c.Rewind(); err != nil {
+		return nil
+	}
+	for {
+		if err := c.Next(); err != nil {
+			return nil
+		}
+		if !c.Valid() {
+			break
+		}
+		key := c.Key()
+		// Null key, doclen list (00 e0), metadata (00 c0), value stats
+		// (00 d0) and value chunks (00 d8) are not terms; continuation chunks
+		// of a long posting list carry a docid after the term and are skipped
+		// as well (only the first chunk key is exactly the term).
+		if len(key) == 0 || key[0] == 0 {
+			continue
+		}
+		term, n := readGlassStringPreservingSort(key)
+		if n != len(key) {
+			continue
+		}
+		terms = append(terms, term)
+	}
+	sort.Strings(terms)
+	gs.terms = terms
+	return terms
+}
+
+func readGlassStringPreservingSort(b []byte) (string, int) {
+	var out []byte
+	i := 0
+	for i < len(b) {
+		ch := b[i]
+		i++
+		if ch == 0 {
+			if i == len(b) || b[i] != 0xff {
+				break
+			}
+			i++
+		}
+		out = append(out, ch)
+	}
+	return string(out), i
+}
+
+// Postings returns the (docid, wdf) list of term with positions attached
+// from the position table.
+func (gs *glassStorage) Postings(term string) ([]posting, error) {
+	pl, err := gs.postingList(term)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]posting, len(pl.Entries))
+	for i, e := range pl.Entries {
+		out[i] = posting{DocID: e.DocID, Wdf: e.Wdf}
+	}
+	// Attach positions (one table lookup per document with positions).
+	if !gs.tables[glass.Position].Empty() {
+		for i := range out {
+			pos, err := gs.Positions(out[i].DocID, term)
+			if err != nil {
+				return nil, err
+			}
+			out[i].Pos = pos
+		}
+	}
+	return out, nil
+}
+
+// Positions returns the position list of term in docID.
+func (gs *glassStorage) Positions(docID uint32, term string) ([]uint32, error) {
+	tag, found, err := gs.tables[glass.Position].Get(glass.PositionKey(docID, term))
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	if !found {
+		return nil, nil
+	}
+	pos, err := glass.DecodePositions(tag)
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	return pos, nil
+}
+
+// ---------- documents ----------
+
+// GetDoc returns a document with its data, values and length.
+func (gs *glassStorage) GetDoc(docID uint32) (*docRecord, error) {
+	if docID == 0 || docID > gs.version.LastDocID {
+		return nil, nil
+	}
+	rec, cached := gs.docCache[docID]
+	if cached {
+		return rec, nil
+	}
+	// A document exists if it is in the document length list.
+	if _, err := gs.docLen(docID); err != nil {
+		return nil, err
+	}
+	if err := gs.loadDocLens(); err != nil {
+		return nil, err
+	}
+	_, exists := gs.docLens[docID]
+	if !exists {
+		return nil, nil
+	}
+	rec = &docRecord{DocID: docID, Values: map[ValueSlot]string{}}
+	if tag, found, err := gs.tables[glass.Docdata].Get(glass.DocDataKey(docID)); err != nil {
+		return nil, glassReadError(err)
+	} else if found {
+		rec.Data = string(tag)
+	}
+	if tag, found, err := gs.tables[glass.Termlist].Get(glass.TermlistKey(docID)); err != nil {
+		return nil, glassReadError(err)
+	} else if found {
+		tl, err := glass.DecodeTermList(tag)
+		if err != nil {
+			return nil, glassReadError(err)
+		}
+		rec.DocLen = tl.DocLen
+	} else {
+		return nil, nil
+	}
+	if err := gs.loadValues(docID, rec); err != nil {
+		return nil, err
+	}
+	gs.docCache[docID] = rec
+	return rec, nil
+}
+
+// loadDocLens reads the document length list once per open snapshot.
+func (gs *glassStorage) loadDocLens() error {
+	if gs.docLensLoaded {
+		return gs.docLensErr
+	}
+	gs.docLensLoaded = true
+	dl, err := glass.ReadPostingList(gs.tables[glass.Postlist], "")
+	if err != nil {
+		gs.docLensErr = glassReadError(err)
+		return gs.docLensErr
+	}
+	m := make(map[uint32]uint32, len(dl.Entries))
+	for _, e := range dl.Entries {
+		m[e.DocID] = e.Wdf
+	}
+	gs.docLens = m
+	return nil
+}
+
+// DocLen implements docLenProvider: the document length without decoding the
+// document.
+func (gs *glassStorage) DocLen(docID uint32) uint32 {
+	if err := gs.loadDocLens(); err != nil {
+		return 0
+	}
+	return gs.docLens[docID]
+}
+
+// docLen is DocLen with an error result (a stale snapshot reports
+// DatabaseModifiedError, as libxapian's readers do).
+func (gs *glassStorage) docLen(docID uint32) (uint32, error) {
+	if err := gs.loadDocLens(); err != nil {
+		return 0, err
+	}
+	return gs.docLens[docID], nil
+}
+
+// DocTerms implements docTermsProvider: a document's terms with wdf.
+func (gs *glassStorage) DocTerms(docID uint32) ([]termPosting, error) {
+	tag, found, err := gs.tables[glass.Termlist].Get(glass.TermlistKey(docID))
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	if !found {
+		return nil, nil
+	}
+	tl, err := glass.DecodeTermList(tag)
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	out := make([]termPosting, 0, len(tl.Entries))
+	for _, e := range tl.Entries {
+		out = append(out, termPosting{Term: e.Term, Wdf: e.Wdf})
+	}
+	return out, nil
+}
+
+// loadValues reads the values of docID from every used slot.
+func (gs *glassStorage) loadValues(docID uint32, rec *docRecord) error {
+	tag, found, err := gs.tables[glass.Termlist].Get(glass.UsedSlotsKey(docID))
+	if err != nil {
+		return glassReadError(err)
+	}
+	if !found {
+		return nil
+	}
+	for _, slot := range glass.DecodeUsedSlots(tag) {
+		v, err := gs.value(docID, slot)
+		if err != nil {
+			return err
+		}
+		if v != nil {
+			rec.Values[ValueSlot(slot)] = *v
+		}
+	}
+	return nil
+}
+
+// value reads one stored value by locating its value stream chunk.
+func (gs *glassStorage) value(docID, slot uint32) (*string, error) {
+	c := gs.tables[glass.Postlist].Cursor()
+	found, err := c.FindGE(glass.ValueChunkKey(slot, docID))
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	if !found {
+		// FindGE leaves the cursor on the last key <= the search key: that
+		// is the chunk covering docID, or a key of another slot/type (which
+		// the checks below reject).  Do not step back further.
+		if !c.Valid() {
+			return nil, nil
+		}
+	}
+	key := c.Key()
+	if len(key) < 3 || key[0] != 0 || key[1] != 0xd8 {
+		return nil, nil
+	}
+	r := glass.NewReader(key)
+	r.Skip(2)
+	if r.Uint() != uint64(slot) {
+		return nil, nil
+	}
+	firstDid := uint32(r.UintPreservingSort())
+	tag, err := c.Tag()
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	vc, err := glass.DecodeValueChunk(tag, firstDid)
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	for _, e := range vc.Entries {
+		if e.DocID == docID {
+			return &e.Value, nil
+		}
+		if e.DocID > docID {
+			return nil, nil
+		}
+	}
+	return nil, nil
+}
+
+// ValueCount returns a value slot's statistics.
+func (gs *glassStorage) ValueCount(slot ValueSlot) (glass.ValueStats, bool) {
+	tag, found, err := gs.tables[glass.Postlist].Get(glass.ValueStatsKey(uint32(slot)))
+	if err != nil || !found {
+		return glass.ValueStats{}, false
+	}
+	vs, err := glass.DecodeValueStats(tag)
+	return vs, err == nil
+}
+
+// Metadata returns the metadata value stored under key ("" if none).
+func (gs *glassStorage) Metadata(key string) (string, bool) {
+	tag, found, err := gs.tables[glass.Postlist].Get(glass.MetadataKey(key))
+	if err != nil || !found {
+		return "", false
+	}
+	return string(tag), true
+}
+
+// ---------- spelling and synonyms ----------
+
+func (gs *glassStorage) spelling() map[string]uint32 {
+	out := map[string]uint32{}
+	c := gs.tables[glass.Spelling].Cursor()
+	if err := c.Rewind(); err != nil {
+		return out
+	}
+	for {
+		if err := c.Next(); err != nil {
+			return out
+		}
+		if !c.Valid() {
+			return out
+		}
+		key := c.Key()
+		if len(key) > 1 && key[0] == 'W' {
+			tag, err := c.Tag()
+			if err != nil {
+				continue
+			}
+			out[string(key[1:])] = uint32(glass.NewReader(tag).UintLast())
+		}
+	}
+}
+
+func (gs *glassStorage) SpellingFreq(word string) uint32 {
+	tag, found, err := gs.tables[glass.Spelling].Get([]byte("W" + word))
+	if err != nil || !found {
+		return 0
+	}
+	return uint32(glass.NewReader(tag).UintLast())
+}
+
+func (gs *glassStorage) Spellings() []spellingEntry {
+	m := gs.spelling()
+	out := make([]spellingEntry, 0, len(m))
+	for w, f := range m {
+		out = append(out, spellingEntry{Word: w, Freq: f})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Word < out[j].Word })
+	return out
+}
+
+func (gs *glassStorage) Synonyms(term string) []string {
+	tag, found, err := gs.tables[glass.Synonym].Get([]byte(term))
+	if err != nil || !found {
+		return nil
+	}
+	return glass.DecodeSynonyms(tag)
+}
+
+func (gs *glassStorage) SynonymKeys() []string {
+	var out []string
+	c := gs.tables[glass.Synonym].Cursor()
+	if err := c.Rewind(); err != nil {
+		return nil
+	}
+	for {
+		if err := c.Next(); err != nil {
+			return nil
+		}
+		if !c.Valid() {
+			break
+		}
+		if len(c.Key()) > 0 {
+			out = append(out, string(c.Key()))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---------- unsupported write paths ----------
+
+func (gs *glassStorage) readOnlyErr() error {
+	return newError("InvalidOperationError", "glass databases are opened read-only by this handle; use OpenWritableGlass to modify")
+}
+
+func (gs *glassStorage) Add(*docRecord, []termPosting) (uint32, error)   { return 0, gs.readOnlyErr() }
+func (gs *glassStorage) Replace(uint32, *docRecord, []termPosting) error { return gs.readOnlyErr() }
+func (gs *glassStorage) Delete(uint32) error                             { return gs.readOnlyErr() }
+func (gs *glassStorage) Commit() error                                   { return gs.readOnlyErr() }
+func (gs *glassStorage) AddSpelling(string, uint32) error                { return gs.readOnlyErr() }
+func (gs *glassStorage) RemoveSpelling(string, uint32) (uint32, error) {
+	return 0, gs.readOnlyErr()
+}
+func (gs *glassStorage) AddSynonym(string, string) error    { return gs.readOnlyErr() }
+func (gs *glassStorage) RemoveSynonym(string, string) error { return gs.readOnlyErr() }
+func (gs *glassStorage) ClearSynonyms(string) error         { return gs.readOnlyErr() }
+
+// Close releases the table files.
+func (gs *glassStorage) Close() error {
+	gs.closeTables()
+	if gs.single != nil {
+		err := gs.single.Close()
+		gs.single = nil
+		return err
+	}
+	return nil
+}
+
+// resetCaches drops everything derived from the old version.
+func (gs *glassStorage) resetCaches() {
+	gs.postCache = map[string]*glass.PostingList{}
+	gs.docCache = map[uint32]*docRecord{}
+	gs.terms = nil
+	gs.docLens = nil
+	gs.docLensLoaded = false
+	gs.docLensErr = nil
+}
+
+// Reopen reloads the database if the version file changed on disk.  A
+// single-file database is reopened by path, since a compaction may have
+// replaced the file itself.  The caller (lockedGlassStorage) holds the
+// exclusive lock: the version compare below reads gs.version.
+func (gs *glassStorage) Reopen() (bool, error) {
+	if gs.single != nil {
+		sf, err := glass.OpenSingleFile(gs.dir)
+		if err != nil {
+			return false, newError("DatabaseOpeningError", "%v", err)
+		}
+		v := sf.Version()
+		if v.Revision == gs.version.Revision && v.UUID == gs.version.UUID {
+			_ = sf.Close()
+			return false, nil
+		}
+		gs.closeTables()
+		gs.resetCaches()
+		old := gs.single
+		gs.single = sf
+		if err := gs.open(); err != nil {
+			// Keep serving the previous snapshot.
+			gs.single = old
+			_ = sf.Close()
+			if err2 := gs.open(); err2 != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		_ = old.Close()
+		return true, nil
+	}
+	v, err := glass.ReadVersionFile(gs.dir)
+	if err != nil {
+		return false, newError("DatabaseOpeningError", "%v", err)
+	}
+	if v.Revision == gs.version.Revision && v.UUID == gs.version.UUID {
+		return false, nil
+	}
+	old := gs.version
+	gs.closeTables()
+	gs.resetCaches()
+	if err := gs.open(); err != nil {
+		// A commit may be in flight (version file being replaced): keep
+		// serving the previous snapshot instead of leaving the handle
+		// without tables.
+		gs.version = old
+		if err2 := gs.open(); err2 != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// lockedGlassStorage serialises the users of a read-only glass handle.  The
+// glass Table keeps a mutable block cache and glassStorage keeps decoded
+// caches, so reads are serialised among themselves (readMu) and against
+// Reopen/Close (mu).  Everything below the storage interface still runs on
+// the embedded *glassStorage without re-locking.
+type lockedGlassStorage struct {
+	*glassStorage
+	readMu sync.Mutex
+}
+
+var _ storage = (*lockedGlassStorage)(nil)
+var _ docLenProvider = (*lockedGlassStorage)(nil)
+var _ docTermsProvider = (*lockedGlassStorage)(nil)
+var _ positionLister = (*lockedGlassStorage)(nil)
+var _ extraStorage = (*lockedGlassStorage)(nil)
+var _ reopener = (*lockedGlassStorage)(nil)
+
+func (l *lockedGlassStorage) rlock()   { l.mu.RLock(); l.readMu.Lock() }
+func (l *lockedGlassStorage) runlock() { l.readMu.Unlock(); l.mu.RUnlock() }
+
+func (l *lockedGlassStorage) DocCount() uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.DocCount()
+}
+func (l *lockedGlassStorage) NextDocID() uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.NextDocID()
+}
+func (l *lockedGlassStorage) TotalDocLen() uint64 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.TotalDocLen()
+}
+func (l *lockedGlassStorage) AvgDocLen() float64 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.AvgDocLen()
+}
+func (l *lockedGlassStorage) TermInfo(term string) (termInfo, bool) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.TermInfo(term)
+}
+func (l *lockedGlassStorage) AllTerms() []string {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.AllTerms()
+}
+func (l *lockedGlassStorage) Postings(term string) ([]posting, error) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.Postings(term)
+}
+func (l *lockedGlassStorage) Positions(docID uint32, term string) ([]uint32, error) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.Positions(docID, term)
+}
+func (l *lockedGlassStorage) GetDoc(docID uint32) (*docRecord, error) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.GetDoc(docID)
+}
+func (l *lockedGlassStorage) DocLen(docID uint32) uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.DocLen(docID)
+}
+func (l *lockedGlassStorage) DocTerms(docID uint32) ([]termPosting, error) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.DocTerms(docID)
+}
+func (l *lockedGlassStorage) ValueCount(slot ValueSlot) (glass.ValueStats, bool) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.ValueCount(slot)
+}
+func (l *lockedGlassStorage) Metadata(key string) (string, bool) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.Metadata(key)
+}
+func (l *lockedGlassStorage) SpellingFreq(word string) uint32 {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.SpellingFreq(word)
+}
+func (l *lockedGlassStorage) Spellings() []spellingEntry {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.Spellings()
+}
+func (l *lockedGlassStorage) Synonyms(term string) []string {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.Synonyms(term)
+}
+func (l *lockedGlassStorage) SynonymKeys() []string {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.SynonymKeys()
+}
+func (l *lockedGlassStorage) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.glassStorage.Close()
+}
+
+func (l *lockedGlassStorage) Reopen() (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.glassStorage.Reopen()
+}
