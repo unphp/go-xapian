@@ -75,6 +75,16 @@ func diffDescribe(n *queryNode) string {
 			return "(SYNONYM " + diffDescribe(n.sub[0]) + ")"
 		}
 		return branch(n, " SYNONYM ", 0)
+	case OpValueRange, OpValueGe, OpValueLe:
+		name := map[QueryOp]string{OpValueRange: "VALUE_RANGE", OpValueGe: "VALUE_GE", OpValueLe: "VALUE_LE"}[n.op]
+		switch n.op {
+		case OpValueRange:
+			return name + " " + strconv.Itoa(int(n.slot)) + " " + term(n.value) + " " + term(n.value2)
+		case OpValueGe:
+			return name + " " + strconv.Itoa(int(n.slot)) + " " + term(n.value)
+		default:
+			return name + " " + strconv.Itoa(int(n.slot)) + " " + term(n.value)
+		}
 	case OpScaleWeight:
 		f := strconv.FormatFloat(n.scale, 'g', -1, 64)
 		if f == "0" {

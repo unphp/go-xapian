@@ -104,6 +104,9 @@ type QueryParser struct {
 	prefixes         map[string]string
 	stem             *Stem
 	stemStrategy     StemmingStrategy
+	stopper          map[string]bool
+	stopStrategy     StopStrategy
+	rangeProcs       []ValueRangeProcessor
 	rawQuery         string // query string being parsed (for corrected-query tracking)
 	correctedQuery   string // query string with spelling suggestions applied
 	correctionOffset int    // byte delta between original rawQuery and correctedQuery
@@ -116,7 +119,7 @@ func NewQueryParser() (*QueryParser, error) {
 	return &QueryParser{
 		defaultOp:    OpOr,
 		prefixes:     make(map[string]string),
-		stemStrategy: StemSome,
+		stemStrategy: StemSome, stopStrategy: StopStemmed,
 	}, nil
 }
 
@@ -206,6 +209,65 @@ func (qp *QueryParser) GetCorrectedQueryString() string {
 		return ""
 	}
 	return qp.correctedQuery
+}
+
+// StopStrategy mirrors Xapian::QueryParser::stop_strategy.
+type StopStrategy int
+
+const (
+	// StopNone does not use the stopper at all.
+	StopNone StopStrategy = iota
+	// StopAll removes stop words everywhere, including phrases and NEAR/ADJ.
+	StopAll
+	// StopStemmed (Xapian's default) removes stop words from free-text
+	// groups but keeps them where the unstemmed form is used (phrases,
+	// NEAR/ADJ, operands of boolean operators), and never drops a group
+	// consisting only of stop words.
+	StopStemmed
+)
+
+// SetStopper installs a stop-word list (Xapian::QueryParser::set_stopper
+// with a SimpleStopper).  nil removes the stopper.
+func (qp *QueryParser) SetStopper(words []string) error {
+	if qp == nil || qp.closed {
+		return ErrClosed
+	}
+	if words == nil {
+		qp.stopper = nil
+		return nil
+	}
+	qp.stopper = make(map[string]bool, len(words))
+	for _, w := range words {
+		qp.stopper[strings.ToLower(w)] = true
+	}
+	return nil
+}
+
+// SetStopperStrategy selects how the stopper is applied; the default is
+// StopStemmed, as in libxapian >= 2.0.
+func (qp *QueryParser) SetStopperStrategy(strategy StopStrategy) error {
+	if qp == nil || qp.closed {
+		return ErrClosed
+	}
+	if strategy < StopNone || strategy > StopStemmed {
+		return newError("InvalidArgumentError", "unknown stopper strategy %d", strategy)
+	}
+	qp.stopStrategy = strategy
+	return nil
+}
+
+// AddValueRangeProcessor registers a processor for "lo..hi" tokens
+// (Xapian::QueryParser::add_valuerangeprocessor); processors are tried in
+// registration order and the first that accepts the range wins.
+func (qp *QueryParser) AddValueRangeProcessor(proc ValueRangeProcessor) error {
+	if qp == nil || qp.closed {
+		return ErrClosed
+	}
+	if proc == nil {
+		return newError("InvalidArgumentError", "nil ValueRangeProcessor")
+	}
+	qp.rangeProcs = append(qp.rangeProcs, proc)
+	return nil
 }
 
 // CombineQuery builds a composite query from two subqueries using op

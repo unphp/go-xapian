@@ -282,7 +282,7 @@ differential tests against libxapian in this repository (see *Parity evidence*).
    `MSet.GetMatchesEstimated()` is the exact match count, not Xapian's
    estimate, so it can differ from the original (e.g. 2657 vs an estimate of
    3000 for the same AND query); lower/upper bounds are exact too.
-5. **QueryParser / TermGenerator features.**  No stopper (stop-word list), no
+5. **QueryParser / TermGenerator features.** Implemented: stop words via `SetStopper` with the three strategies of `SetStopperStrategy` (`StopNone`/`StopAll`/`StopStemmed`; `StopStemmed` is the default and follows libxapian: stop words vanish from free-text groups but stay in phrases, NEAR/ADJ and boolean operands, and an all-stop-word group is rolled back and kept); `AddValueRangeProcessor` with `NewStringValueRangeProcessor`/`NewNumberValueRangeProcessor`/`NewDateValueRangeProcessor` (`date:2020-01-01..2020-12-31`, `price:100..200`, open ends, `YYYYMMDD`/`DMY`/`MDY`, numbers sortable-serialised), combined with free text as a `FILTER`, with Xapian's normalisations (empty lower bound → `VALUE_LE`, inverted range → MatchNothing); the stop/date/string tables of the official vectors all pass. Not implemented: `FieldProcessor`, boolean field prefixes (`add_boolean_prefix`), multi-word synonym groups, `Query`/`MSet` (de)serialisation outside the wire protocol, `reconstruct_text`.
    `RangeProcessor` (date/number ranges such as `date:2020-01-01..2020-12-31`),
    no `FieldProcessor`, no multi-word synonym groups
    (`FLAG_AUTO_MULTIWORD_SYNONYMS` expands single terms only), no

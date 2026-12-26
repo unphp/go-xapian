@@ -343,6 +343,15 @@ func (p *qpParser) reduce(rule int) {
 			}
 			pr.love = nil
 		}
+		// Handle any value-range filters.
+		if len(pr.filterKeys) > 0 {
+			if e != nil {
+				e = qBranch(OpFilter, []*pq{e, pr.mergeFilters()}, 0)
+			} else {
+				// Make the query a boolean one.
+				e = qScale(0, pr.mergeFilters())
+			}
+		}
 		// Handle any "- terms".
 		if pr.hate != nil && pr.hate.n != nil {
 			if e == nil {
@@ -353,10 +362,15 @@ func (p *qpParser) reduce(rule int) {
 			e = qBranch(OpAndNot, []*pq{e, pr.hate}, 0)
 		}
 		lhs.q = e
-	case 11: // prob ::= RANGE (unsupported: never produced)
-		lhs.prob = &qpProb{}
+	case 11: // prob ::= RANGE
+		pr := &qpProb{}
+		pr.addFilter(yymsp(0).val.term.name, yymsp(0).val.term.q)
+		lhs.prob = pr
 	case 12: // prob ::= stop_prob RANGE
-		lhs.prob = yymsp(-1).val.prob
+		pr := yymsp(-1).val.prob
+		t := yymsp(0).val.term
+		pr.appendFilterRange(t.name, t.q)
+		lhs.prob = pr
 	case 13: // prob ::= stop_term stop_term
 		t, u := yymsp(-1).val.q, yymsp(0).val.q
 		pr := &qpProb{query: t}
@@ -407,7 +421,11 @@ func (p *qpParser) reduce(rule int) {
 	case 56: // stop_prob ::= prob
 		lhs.prob = yymsp(0).val.prob
 	case 26: // stop_term ::= TERM
-		lhs.q = yymsp(0).val.term.queryWithAutoSynonyms(p.st)
+		if t := yymsp(0).val.term; p.st.isStopword(t.name) {
+			lhs.q = nil
+		} else {
+			lhs.q = t.queryWithAutoSynonyms(p.st)
+		}
 	case 27: // term ::= TERM
 		lhs.q = yymsp(0).val.term.queryWithAutoSynonyms(p.st)
 	case 28: // compound_term ::= EDIT_TERM

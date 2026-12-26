@@ -2,6 +2,7 @@ package xapian
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -157,6 +158,11 @@ func qScale(factor float64, sub *pq) *pq {
 	if sub.empty() {
 		return &pq{}
 	}
+	switch sub.n.op {
+	case OpValueRange, OpValueGe, OpValueLe:
+		// These always weigh 0, so OP_SCALE_WEIGHT has no effect.
+		return sub
+	}
 	return &pq{&queryNode{op: OpScaleWeight, scale: factor, sub: []*queryNode{sub.n}}}
 }
 
@@ -237,7 +243,40 @@ func isPositionalOp(op QueryOp) bool { return op == OpNear || op == OpPhrase }
 
 // ---------- Parser state ----------
 
-type qpProb struct{ query, love, hate *pq }
+type qpProb struct {
+	query, love, hate *pq
+	// filters are VALUE_RANGE filters by grouping (the value slot).
+	filterKeys []string
+	filters    map[string]*pq
+}
+
+func (p *qpProb) addFilter(grouping string, q *pq) {
+	p.filterKeys = []string{grouping}
+	p.filters = map[string]*pq{grouping: q}
+}
+
+// appendFilterRange ORs ranges with the same grouping.
+func (p *qpProb) appendFilterRange(grouping string, q *pq) {
+	if p.filters == nil {
+		p.filterKeys = nil
+		p.filters = map[string]*pq{}
+	}
+	if _, ok := p.filters[grouping]; !ok {
+		p.filterKeys = append(p.filterKeys, grouping)
+		p.filters[grouping] = q
+		return
+	}
+	p.filters[grouping] = qOrEq(p.filters[grouping], q)
+}
+
+// mergeFilters ANDs the per-grouping filters.
+func (p *qpProb) mergeFilters() *pq {
+	var q *pq
+	for _, k := range p.filterKeys {
+		q = qAddToQuery(q, OpAnd, p.filters[k])
+	}
+	return q
+}
 
 type qpGroup struct {
 	terms   []*qpTerm
@@ -254,6 +293,7 @@ type qpTerms struct {
 type qpField struct{ prefixes []string }
 
 type qpTerm struct {
+	q         *pq    // RANGE tokens: the value-range query
 	name      string // lower-cased term text, without prefix
 	field     *qpField
 	unstemmed string
@@ -276,6 +316,9 @@ type qpState struct {
 	// shouldStemUpper reports whether upper-case initial words are stemmed.
 	shouldStemUpper bool
 	defaultOp       QueryOp // effective default op (FLAG_NO_POSITIONS applied)
+	stopper         map[string]bool
+	stopStrategy    StopStrategy
+	ranges          []ValueRangeProcessor
 	prefixStack     []*qpField
 	defaultField    *qpField
 	fields          map[string]*qpField
@@ -297,6 +340,51 @@ func (st *qpState) vetBoolArgs(a, b *pq, op string) bool {
 }
 
 func (st *qpState) op() QueryOp { return st.defaultOp }
+
+// qValueRange builds Query(op, slot, lo[, hi]) with Xapian's normalisation:
+// an empty GE limit is MatchAll, an empty range begin is VALUE_LE, and an
+// inverted range (begin > end) is MatchNothing.
+func qValueRange(op QueryOp, slot ValueSlot, lo, hi string) *pq {
+	switch op {
+	case OpValueGe:
+		if lo == "" {
+			return qMatchAll()
+		}
+	case OpValueLe:
+		if hi == "" {
+			return qMatchAll()
+		}
+	case OpValueRange:
+		if lo == "" {
+			op, lo = OpValueLe, hi
+		} else if lo > hi {
+			return &pq{}
+		}
+	}
+	return &pq{&queryNode{op: op, slot: slot, value: lo, value2: hi}}
+}
+
+// isStopword is State::is_stopword (StopNone disables the stopper).
+func (st *qpState) isStopword(name string) bool {
+	return st.stopStrategy != StopNone && st.stopper != nil && st.stopper[name]
+}
+
+// range is State::range: the first processor that accepts the bounds wins.
+func (st *qpState) rangeQuery(a, b string) (*pq, string, bool) {
+	for _, rp := range st.ranges {
+		op, slot, lo, hi, ok := rp.CheckRange(a, b)
+		if !ok {
+			continue
+		}
+		switch op {
+		case OpValueRange, OpValueGe, OpValueLe:
+			return qValueRange(op, slot, lo, hi), strconv.Itoa(int(slot)), true
+		default:
+			return &pq{&queryNode{op: opTerm, term: lo}}, "", true
+		}
+	}
+	return nil, "", false
+}
 
 func (st *qpState) db() *Database {
 	if st.qp.db != nil && !st.qp.db.closed {
@@ -320,6 +408,9 @@ func prefixNeedsColon(prefix string, name string) bool {
 
 // makeTerm is Term::make_term.
 func (t *qpTerm) makeTerm(st *qpState, prefix string) string {
+	if st.stopStrategy == StopAll && st.isStopword(t.name) {
+		return ""
+	}
 	var b strings.Builder
 	if t.stem != StemNone && t.stem != StemAll {
 		b.WriteByte('Z')
@@ -668,6 +759,21 @@ func (g *qpGroup) asGroup(st *qpState) *pq {
 		}
 	} else {
 		for _, t := range g.terms {
+			if stopper := st.isStopword(t.name); stopper {
+				continue
+			}
+			if positional {
+				t.needPositions()
+			}
+			subqs = append(subqs, t.queryWithAutoSynonyms(st))
+		}
+	}
+	if len(subqs) == 0 && !g.emptyOK && st.stopStrategy != StopAll &&
+		st.stopper != nil && len(g.terms) > 0 {
+		// The group consists only of stop words: roll back and keep them
+		// (Terms::as_group's reprocess), so "to be or not to be" still
+		// searches for something.
+		for _, t := range g.terms {
 			if positional {
 				t.needPositions()
 			}
@@ -702,8 +808,6 @@ const (
 	lxInGroup2
 	lxExplicitSynonym
 )
-
-var qpTrace = false
 
 type qpLexer struct {
 	st      *qpState
@@ -972,9 +1076,6 @@ func (lx *qpLexer) scanFuzzyFraction(it, p int, term string, _ uint32) (string, 
 
 // emit sends a token to the parser.
 func (lx *qpLexer) emit(tok int, t *qpTerm) {
-	if qpTrace {
-		println("EMIT", tok)
-	}
 	if lx.st.parser != nil {
 		lx.st.parser.parse(tok, t)
 	}
@@ -1025,6 +1126,45 @@ mainLoop:
 			}
 		}
 		carry = false
+		if !phrased && !leadingWild && len(st.ranges) > 0 &&
+			(mode == lxDefault || mode == lxInGroup || mode == lxInGroup2) {
+			// Range scan (lemony: "start of range" lookahead for "lo..hi").
+			p, ch := it, rune(0)
+			handled := false
+			for p < n {
+				if ch == '.' && lx.at(p) == '.' {
+					a := string(lx.runes[it:p])
+					if len(a) > 0 && a[len(a)-1] == '.' {
+						a = a[:len(a)-1]
+					}
+					p++
+					if a != "" || (p < n && lx.at(p) > ' ' && lx.at(p) != ')') {
+						b := ""
+						for p < n && lx.at(p) > ' ' && lx.at(p) != ')' {
+							b += string(lx.at(p))
+							p++
+						}
+						if q, grouping, ok := st.rangeQuery(a, b); ok {
+							lx.emit(tkRANGE, &qpTerm{name: grouping, q: q})
+						} else {
+							st.err = "Unknown range operation"
+							return
+						}
+					}
+					it = p
+					handled = true
+					break
+				}
+				ch = lx.at(p)
+				if ch <= ' ' || ch == '(' {
+					break
+				}
+				p++
+			}
+			if handled {
+				continue mainLoop
+			}
+		}
 		if !phrased && !leadingWild && !isWordChar(lx.at(it)) {
 			prev := newprev
 			ch := lx.at(it)
@@ -1508,6 +1648,9 @@ func (qp *QueryParser) parseOnce(queryString string, flags QueryParserFlag) (*qu
 		flags:           flags,
 		defaultOp:       defOp,
 		shouldStemUpper: flags&FlagNoProperNounHeuristic != 0 || qp.stem == nil,
+		stopper:         qp.stopper,
+		stopStrategy:    qp.stopStrategy,
+		ranges:          qp.rangeProcs,
 	}
 	if qp.prefixes == nil {
 		qp.prefixes = make(map[string]string)
