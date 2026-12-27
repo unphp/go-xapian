@@ -183,13 +183,13 @@ Verified against a locally built libxapian 2.2.1 in both directions:
 The earlier `net/rpc` transport (`ServeRemote`, `OpenRemoteTCP`,
 `OpenRemoteProg`) is still available for Go-to-Go use.
 
-## Licence (important)
+## Licence
 
-**This repository as a whole is licensed under the GNU GPL, version 3 or later (SPDX: `GPL-3.0-or-later`).** The reason is not cgo (there is none) but **provenance**: the glass storage format and B-tree, commit and posting-list merging, the replication protocol, the remote wire protocol, the query parser (including the LALR tables lemon generates), BM25/ESet/spelling/sortable serialisation and the official test vectors are line-by-line Go ports of libxapian 2.2.1 (`GPL-2.0-or-later`). Translating C++ into Go creates a derivative work in copyright terms, exactly like translating a book; the change of language does not escape the original licence. The code therefore **cannot** be re-licensed under MIT/Apache.
+This repository is licensed under the **GNU GPL, version 3 or later** (SPDX: `GPL-3.0-or-later`); see [LICENSE](LICENSE).
 
-Attribution per component is in the root `NOTICE`: libxapian (the Xapian developers, GPL-2.0-or-later), the Snowball English stemmer algorithm (Martin Porter, BSD-3-Clause), and the OpenCC traditional→simplified table (Apache-2.0 — compatible with GPLv3, not with GPLv2, which is why the licence is v3-or-later rather than v2-only). Every ported file carries a header naming its source file and an SPDX identifier.
+It is a Go port of libxapian 2.2.1 (GPL-2.0-or-later) and therefore a derivative work, so it carries the GPL. Copyright of each component is listed in [NOTICE](NOTICE): libxapian, the Snowball English stemmer (BSD-3-Clause) and the OpenCC traditional→simplified table (Apache-2.0). Every source file names its origin and SPDX identifier in its header.
 
-**What this means for consumers (copyleft):** a program that compiles this library in and is **distributed** outside your organisation — as source, binaries, container images or a customer delivery — must be licensed as a whole under GPL-compatible terms. Running it server-side (SaaS, internal systems) without distributing binaries does not trigger the GPL's source-release obligations. The Xapian project offers no commercial licence; if you need non-GPL distribution, the workable architecture is to keep the search engine in its own GPL-licensed service process and talk to it across a process boundary over the remote protocol this repository implements — the two sides of a process boundary are separate works.
+A program that compiles this library in and is distributed must be licensed as a whole under GPL-compatible terms; running it server-side without distributing binaries is not subject to this.
 
 ## Differences from the original Xapian (`../cgo-xapian`)
 

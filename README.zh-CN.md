@@ -99,13 +99,13 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 
 原有 `net/rpc` 传输（`ServeRemote`、`OpenRemoteTCP`、`OpenRemoteProg`）保留，供 Go 之间使用。
 
-## 许可（重要）
+## 许可
 
-**本仓库整体按 GNU GPL v3 或更高版本（SPDX：`GPL-3.0-or-later`）发布。** 原因不是 cgo（这里没有 cgo），而是**代码来源**：glass 存储格式与 B-tree、提交/倒排合并、复制协议、远程线协议、QueryParser（含 lemon 生成的 LALR 表）、BM25/ESet/拼写/排序序列化以及官方向量，都是从 libxapian 2.2.1（`GPL-2.0-or-later`）**逐行移植**的 Go 演绎作品；把 C++ 翻译成 Go 在版权法上等同于翻译一本书，不因语言改变而脱离原许可。因此**不能**改用 MIT/Apache 等宽松协议再授权。
+本仓库按 **GNU GPL v3 或更高版本**（SPDX：`GPL-3.0-or-later`）发布，全文见 [LICENSE](LICENSE)。
 
-各部分归属见根目录 `NOTICE`：libxapian（Xapian developers，GPL-2.0-or-later）、Snowball 英文词干算法（Martin Porter，BSD-3-Clause）、OpenCC 繁简字表（Apache-2.0，与 GPLv3 兼容、与 GPLv2 不兼容——这是选用 v3 而非仅 v2 的原因）。每个移植文件头部都标明了来源文件和 SPDX 标识。
+它是 libxapian 2.2.1（GPL-2.0-or-later）算法的 Go 移植，属于演绎作品，因此沿用 GPL。各组件的版权归属见 [NOTICE](NOTICE)：libxapian、Snowball 英文词干算法（BSD-3-Clause）、OpenCC 繁简字表（Apache-2.0）。每个源文件头部标明来源与 SPDX 标识。
 
-**对下游的影响（copyleft）**：任何把本库编译进去并**对外分发**（源码、二进制、容器镜像、交付给客户）的程序，整体必须以兼容 GPL 的协议发布。仅在服务端使用（SaaS、内部系统）而不分发二进制，不触发 GPL 的开源义务。若需要非 GPL 分发，Xapian 项目不提供商业许可，可行的架构是把检索放在独立的 GPL 服务进程之后、以远程协议（本仓库已实现）跨进程调用——进程边界两侧是独立作品。
+将本库编译进程序并对外分发时，整个程序须以 GPL 兼容的协议发布；仅在服务端运行而不分发二进制不受此约束。
 
 ## 与原版 Xapian（`../cgo-xapian`）的差距
 
