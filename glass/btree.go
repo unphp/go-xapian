@@ -613,6 +613,34 @@ func (c *Cursor) Get(key []byte) ([]byte, bool, error) {
 	return tag, true, err
 }
 
+// FindEntryGE positions the cursor on the first entry with key >= key and
+// reports whether the key itself exists (GlassCursor::find_entry_ge).  FindGE
+// is find_entry, which stops on the last entry <= key; this is the variant
+// used to start a forward scan at a key.
+func (c *Cursor) FindEntryGE(key []byte) (bool, error) {
+	exact, err := c.FindGE(key)
+	if err != nil || exact {
+		return exact, err
+	}
+	if !c.Valid() {
+		// The key precedes every entry: start from the beginning.
+		if err := c.Rewind(); err != nil {
+			return false, err
+		}
+	}
+	// Step past the last entry <= key (or onto the first entry).
+	if err := c.Next(); err != nil {
+		return false, err
+	}
+	// Skip the null-key entry that starts the root.
+	if c.Valid() && len(c.Key()) == 0 {
+		if err := c.Next(); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // ToEnd positions the cursor after the last entry (GlassCursor::to_end), so
 // that a following AssignData of an externally supplied tag is not disturbed
 // by a key read.
