@@ -19,9 +19,9 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"time"
 )
 
-// SortSetting is Xapian::Enquire::Internal::sort_setting.
 type SortSetting int
 
 // The sort settings.
@@ -244,13 +244,47 @@ type ProtoMSet struct {
 	collapser              *Collapser
 	maxPossible            float64
 	stopOnceFull           bool
+	// timeout is matcher/matchtimeout.h TimeOut: a deadline after which
+	// checked_enough() lets the match stop once the result set is full.
+	timeout *timeOut
+}
+
+// timeOut is class TimeOut (CLOCK_MONOTONIC timer with a flag).
+type timeOut struct {
+	expired  int32
+	deadline time.Time
+}
+
+func newTimeOut(limit float64) *timeOut {
+	if limit <= 0 {
+		return &timeOut{}
+	}
+	t := &timeOut{deadline: time.Now().Add(time.Duration(limit * float64(time.Second)))}
+	if !t.deadline.After(time.Now()) {
+		t.expired = 1
+	}
+	return t
+}
+
+// timedOut is TimeOut::timed_out.
+func (t *timeOut) timedOut() bool {
+	if t.expired != 0 {
+		return true
+	}
+	if t.deadline.IsZero() {
+		return false
+	}
+	if time.Now().After(t.deadline) {
+		t.expired = 1
+	}
+	return t.expired == 1
 }
 
 // NewProtoMSet is ProtoMSet(first, max_items, check_at_least, mcmp, sort_by,
 // total_subqs, pltree, collapse_key, collapse_max, percent_threshold,
 // percent_threshold_factor, max_possible, stop_once_full, time_limit).
-// collapseMax 0 means no collapsing.
-func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy SortSetting, totalSubqs uint32, pltree *PostListTree, collapseKey, collapseMax uint32, percentThreshold int, percentThresholdFactor, maxPossible float64, stopOnceFull bool) *ProtoMSet {
+// collapseMax 0 means no collapsing, timeLimit <= 0 none.
+func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy SortSetting, totalSubqs uint32, pltree *PostListTree, collapseKey, collapseMax uint32, percentThreshold int, percentThresholdFactor, maxPossible float64, stopOnceFull bool, timeLimit float64) *ProtoMSet {
 	p := &ProtoMSet{
 		checkAtLeast: checkAtLeast, sortBy: sortBy, mcmp: mcmp, first: first,
 		totalSubqs: totalSubqs, percentThreshold: percentThreshold,
@@ -258,6 +292,7 @@ func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy Sor
 		maxPossible: maxPossible, stopOnceFull: stopOnceFull,
 		minHeap:   &protoHeap{},
 		collapser: NewCollapser(collapseKey, collapseMax, nil, mcmp),
+		timeout:   newTimeOut(timeLimit),
 	}
 	p.minHeap.protomset = p
 	p.collapser.results = &p.results
@@ -291,7 +326,11 @@ func (p *ProtoMSet) checkedEnough() bool {
 	if p.knownMatchingDocs >= p.checkAtLeast {
 		return true
 	}
-	// Time limits are not ported.
+	// If we've got a time limit, it's OK to stop once the proto-mset is
+	// full (ProtoMSet::checked_enough).
+	if p.knownMatchingDocs >= p.maxSize && p.timeout.timedOut() {
+		return true
+	}
 	return false
 }
 
@@ -515,7 +554,7 @@ func (m *MSet) GetUncollapsedMatchesEstimated() uint32 {
 }
 
 // finalise is ProtoMSet::finalise (without a match decider).
-func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, maxItems uint32) *MSet {
+func (p *ProtoMSet) finalise(mdecider bool, locals []*LocalSubMatch, estimates []*EstimateOp, maxItems uint32) *MSet {
 	p.finalisePercentages()
 	var matchesLowerBound, matchesEstimated, matchesUpperBound uint32
 	var uncollapsedLowerBound, uncollapsedEstimated, uncollapsedUpperBound uint32
@@ -561,6 +600,11 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 				}
 				matchesUpperBound -= dupsIgnored
 			}
+			if mdecider && p.percentThreshold == 0 && !p.collapser.Active() {
+				if p.knownMatchingDocs > matchesLowerBound {
+					matchesLowerBound = p.knownMatchingDocs
+				}
+			}
 			if p.percentThreshold != 0 {
 				estimateScale *= 1.0 - p.percentThresholdFactor
 				matchesLowerBound = p.size()
@@ -578,10 +622,23 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 					matchesEstimated = matchesLowerBound
 				}
 			}
-			if p.collapser.Active() {
+			if p.collapser.Active() || mdecider {
+				// Clamp the estimate to the range given by the bounds.
 				matchesEstimated = clampU32(matchesEstimated, matchesLowerBound, matchesUpperBound)
-				// (no mdecider, no percent threshold: uncollapsed lower
-				// bound stays the estimate's)
+			} else if p.percentThreshold == 0 {
+				if p.knownMatchingDocs > matchesLowerBound {
+					matchesLowerBound = p.knownMatchingDocs
+				}
+				if p.knownMatchingDocs > matchesEstimated {
+					matchesEstimated = p.knownMatchingDocs
+				}
+			}
+			if p.collapser.Active() {
+				if !mdecider && p.percentThreshold == 0 {
+					if p.knownMatchingDocs > uncollapsedLowerBound {
+						uncollapsedLowerBound = p.knownMatchingDocs
+					}
+				}
 				if matchesLowerBound > uncollapsedLowerBound {
 					uncollapsedLowerBound = matchesLowerBound
 				}
@@ -590,16 +647,6 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 				} else if uncollapsedEstimated > uncollapsedUpperBound {
 					uncollapsedEstimated = uncollapsedUpperBound
 				}
-			} else if p.percentThreshold == 0 {
-				if p.knownMatchingDocs > matchesLowerBound {
-					matchesLowerBound = p.knownMatchingDocs
-				}
-				if p.knownMatchingDocs > matchesEstimated {
-					matchesEstimated = p.knownMatchingDocs
-				}
-				uncollapsedLowerBound = matchesLowerBound
-				uncollapsedEstimated = matchesEstimated
-				uncollapsedUpperBound = matchesUpperBound
 			} else {
 				uncollapsedLowerBound = matchesLowerBound
 				uncollapsedEstimated = matchesEstimated
@@ -684,7 +731,7 @@ type Spy func(did uint32, weight float64)
 
 // GetLocalMSet is Matcher::get_local_mset for a database of one or more
 // local shards, without a match decider, key maker, collapser or time limit.
-func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, collapseKey, collapseMax uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spies []Spy) (*MSet, error) {
+func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, collapseKey, collapseMax uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spies []Spy, mdecider Decider, sorter func(did uint32) string, timeLimit float64) (*MSet, error) {
 	if percentThreshold != 0 && (sortBy == SortVal || sortBy == SortValRel) {
 		return nil, errors.New("xapian: UnimplementedError: Use of a percentage cutoff while sorting primary by value isn't currently supported")
 	}
@@ -741,6 +788,15 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 		if plest.Pl != nil {
 			allNull = false
 		}
+		if plest.Pl != nil && mdecider != nil {
+			// Matcher::get_local_mset: a MatchDecider becomes a DECIDER
+			// estimate node and, when the match will actually run, a
+			// DeciderPostList over the shard's postlist.
+			plest.Est = NewEstimateOp1(EstDecider, plest.Est)
+			if checkAtLeast != 0 {
+				plest.Pl = NewDeciderPostList(plest.Pl, plest.Est, mdecider, pltree)
+			}
+		}
 		postlists[i] = plest.Pl
 		estimates[i] = plest.Est
 	}
@@ -784,7 +840,7 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 	sortForward := order != Descending
 	mcmp := GetMSetCmpFunction(sb, sortForward, sortValReverse)
 	stopOnceFull := sortForward && len(shards) == 1 && sb == SortDocID
-	proto := NewProtoMSet(first, maxItems, checkAtLeast, mcmp, sb, totalSubqs, pltree, collapseKey, collapseMax, percentThreshold, percentFactor, maxPossible, stopOnceFull)
+	proto := NewProtoMSet(first, maxItems, checkAtLeast, mcmp, sb, totalSubqs, pltree, collapseKey, collapseMax, percentThreshold, percentFactor, maxPossible, stopOnceFull, timeLimit)
 	proto.SetNewMinWeight(weightThreshold)
 	for {
 		minWeight := proto.GetMinWeight()
@@ -810,7 +866,13 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 		vsdoc.SetDocument(shardDid)
 		newItem := NewResult(weight, pltree.GetDocID())
 		if sb != SortDocID && sb != SortRel {
-			newItem.SetSortKey(vsdoc.GetValue(*sortKey))
+			if sorter != nil {
+				// new_item.set_sort_key((*sorter)(doc)): the key maker
+				// sees the document at this docid.
+				newItem.SetSortKey(sorter(pltree.GetDocID()))
+			} else {
+				newItem.SetSortKey(vsdoc.GetValue(*sortKey))
+			}
 			if proto.earlyReject(&newItem, calculatedWeight, &spymaster) {
 				continue
 			}
@@ -827,7 +889,7 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 		}
 	}
 	pltree.DeletePostlists()
-	return proto.finalise(locals, estimates, maxItems), nil
+	return proto.finalise(mdecider != nil, locals, estimates, maxItems), nil
 }
 
 // collectTerms gathers the query's non-empty leaf terms (gather_terms).

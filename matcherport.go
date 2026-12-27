@@ -341,6 +341,11 @@ func toMatcherQuery(n *queryNode) *matcher.Query {
 // multi-database handles), so the caller can fall back.
 func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, bool, error) {
 	if !portedMatcher || e.topKPruning {
+		if e.keyMaker != nil || e.matchDecider != nil {
+			// The original evaluator of this package's own format has no
+			// counterpart of these (they are matcher features).
+			return nil, true, ErrKeyMakerNeedsPortedMatcher
+		}
 		return nil, false, nil
 	}
 	var shards []matcher.ShardDB
@@ -414,6 +419,19 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 		sortKey = &slot
 		sortValueReverse = e.sortReverse
 	}
+	if e.keyMaker != nil {
+		// sort_functor set: sort_by is VAL, VAL_REL or REL_VAL.
+		switch e.keyMakerMode {
+		case keyMakerVal:
+			sortBy = matcher.SortVal
+		case keyMakerValRel:
+			sortBy = matcher.SortValRel
+		case keyMakerRelVal:
+			sortBy = matcher.SortRelVal
+		}
+		sortKey = nil
+		sortValueReverse = e.sortReverse
+	}
 	collapseKey, collapseMax := glass.BadValueNo, uint32(0)
 	if e.collapseSet {
 		collapseKey, collapseMax = uint32(e.collapseKey), uint32(e.collapseMax)
@@ -433,9 +451,33 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 			doc.Close()
 		})
 	}
+	// Enquire::Internal's match decider and key maker see the document
+	// at the matched docid.
+	var mdecider matcher.Decider
+	var sorter func(did uint32) string
+	if e.matchDecider != nil {
+		mdecider = func(did uint32) bool {
+			doc, err := e.db.GetDocument(uint(did))
+			if err != nil {
+				return false
+			}
+			defer doc.Close()
+			return e.matchDecider.Match(doc)
+		}
+	}
+	if e.keyMaker != nil {
+		sorter = func(did uint32) string {
+			doc, err := e.db.GetDocument(uint(did))
+			if err != nil {
+				return ""
+			}
+			defer doc.Close()
+			return e.keyMaker.Key(doc)
+		}
+	}
 	res, err := matcher.GetLocalMSet(uint32(first), uint32(maxItems), wt,
 		shards, queries, qlen, nil,
-		uint32(checkAtLeast), collapseKey, collapseMax, e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, spies)
+		uint32(checkAtLeast), collapseKey, collapseMax, e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, spies, mdecider, sorter, e.timeLimit)
 	if err != nil {
 		return nil, true, err
 	}

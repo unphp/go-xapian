@@ -43,6 +43,13 @@ func NewPostListTree(vsdoc *ValueStreamDocument, shards []ShardDB, wtscheme Weig
 
 // DeletePostlists is PostListTree::delete_postlists.
 func (t *PostListTree) DeletePostlists() {
+	// The C++ destructor chain reports the selection ratios to the
+	// EstimateOps; the lists that do so implement Delete().
+	for _, pl := range t.shardPls {
+		if d, ok := pl.(interface{ Delete() }); ok {
+			d.Delete()
+		}
+	}
 	t.shardPls = nil
 	t.maxAfter = nil
 	t.currentShard = 0

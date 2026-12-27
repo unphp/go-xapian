@@ -413,6 +413,8 @@ type SelectPostList struct {
 	Rejected   uint32
 	EstimateOp *EstimateOp
 	TestDoc    func() bool
+	// reportOnDelete: ~SelectPostList reports the accept/reject ratio.
+	reportOnDelete bool
 }
 
 // NewSelectPostList is SelectPostList(pl, estimate_op, pltree).
@@ -455,7 +457,16 @@ func (s *SelectPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float6
 	return s.Pl.GetWeight(docLen, uniqueTerms, wdfDocMax)
 }
 
-// AtEnd is SelectPostList::at_end.
+// Delete is ~SelectPostList for the lists that report their ratio when the
+// tree is deleted (reportOnDelete; the positional lists are verified not to
+// change the native estimates and leave it unset).
+func (s *SelectPostList) Delete() {
+	if !s.reportOnDelete || s.EstimateOp == nil || (s.Accepted == 0 && s.Rejected == 0) {
+		return
+	}
+	s.EstimateOp.ReportRatio(s.Accepted, s.Rejected)
+}
+
 func (s *SelectPostList) AtEnd() bool { return s.Pl == nil }
 
 // Next is SelectPostList::next: advance until vet accepts or the list ends.

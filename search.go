@@ -34,6 +34,10 @@ type Enquire struct {
 	// used by the wire server for a client-supplied BM25Weight.
 	bm25K1, bm25B, bm25MinNormlen float64
 	matchSpies                    []MatchSpy
+	matchDecider                  MatchDecider
+	keyMaker                      KeyMaker
+	keyMakerMode                  int
+	timeLimit                     float64
 	// lastPruned records the documents the pruned evaluator left unscored.
 	lastPruned map[uint32]struct{}
 	// topKPruning enables the exact upper-bound pruning for wide ORs.
@@ -143,6 +147,7 @@ func (e *Enquire) SetSortByValue(slot ValueSlot, reverse bool) error {
 	if e == nil || e.closed {
 		return ErrClosed
 	}
+	e.keyMaker, e.keyMakerMode = nil, keyMakerNone // sort_functor = nullptr
 	e.sortByValue = true
 	e.sortSlot = slot
 	e.sortReverse = reverse

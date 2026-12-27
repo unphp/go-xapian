@@ -47,7 +47,7 @@ func NewEstimateOpRange(tf, first, last uint32) *EstimateOp {
 
 // NewEstimateOpPostingSource is EstimateOp() (type POSTING_SOURCE).
 func NewEstimateOpPostingSource() *EstimateOp {
-	return &EstimateOp{typ: EstPostingSource}
+	return &EstimateOp{typ: EstPostingSource, estimates: Estimates{First: 1, Last: ^uint32(0)}}
 }
 
 // NewEstimateOp is EstimateOp(tf) / EstimateOp(Estimates).
@@ -67,7 +67,9 @@ func NewEstimateOp2(typ EstimateOpType, first, last uint32, est1, est2 *Estimate
 
 // NewEstimateOp1 is EstimateOp(type, sub_estimate): a selection operator.
 func NewEstimateOp1(typ EstimateOpType, sub *EstimateOp) *EstimateOp {
-	return &EstimateOp{typ: typ, subEstimates: []*EstimateOp{sub}}
+	// EstimateOp(op_type, EstimateOp*): estimates(0, 0, 0) with the default
+	// first/last docids.
+	return &EstimateOp{typ: typ, subEstimates: []*EstimateOp{sub}, estimates: Estimates{First: 1, Last: ^uint32(0)}}
 }
 
 // ReportFirst is EstimateOp::report_first.
