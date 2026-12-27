@@ -731,3 +731,110 @@ func maxUint32(a, b uint32) uint32 {
 	}
 	return b
 }
+
+// AllDocsPostList is the posting list of every document (class
+// GlassAllDocsPostList): the doclen list (term "") with the term frequency
+// forced to the document count, a wdf of 1 and no positions.
+type AllDocsPostList struct {
+	PostList
+	allDocs bool
+}
+
+// NewAllDocsPostList is GlassAllDocsPostList(db, doccount).
+func NewAllDocsPostList(postlist, positions *Table, doccount uint32) *AllDocsPostList {
+	/* For an all documents postlist the term frequency is the number of
+	 * documents in the database (which is more efficient than adding an
+	 * extra slot to store the term frequency for a dummy term).
+	 */
+	pl := OpenPostList(postlist, positions, "")
+	pl.termfreq = doccount
+	return &AllDocsPostList{PostList: *pl, allDocs: true}
+}
+
+// GetWDF is GlassAllDocsPostList::get_wdf.
+func (pl *AllDocsPostList) GetWDF() uint32 { return 1 }
+
+// ErrAllDocsPositions is GlassAllDocsPostList::read_position_list.
+var ErrAllDocsPositions = errors.New("glass: InvalidOperationError: GlassAllDocsPostList::read_position_list() not meaningful")
+
+// ReadPositionList is not meaningful for all-documents lists.
+func (pl *AllDocsPostList) ReadPositionList() (PositionList, error) {
+	return nil, ErrAllDocsPositions
+}
+
+// OpenPositionList is not meaningful for all-documents lists.
+func (pl *AllDocsPostList) OpenPositionList() (PositionList, error) {
+	return nil, ErrAllDocsPositions
+}
+
+// Description is GlassAllDocsPostList::get_description.
+func (pl *AllDocsPostList) Description() string {
+	return "GlassAllDocsPostList(doccount=" + uitoa(pl.termfreq) + ")"
+}
+
+// ContiguousAllDocsPostList is the posting list of documents 1..doccount
+// used when every docid is in use (backends/contiguousalldocspostlist.h):
+// no table access at all.
+type ContiguousAllDocsPostList struct {
+	did      uint32
+	termfreq uint32
+}
+
+// NewContiguousAllDocsPostList is ContiguousAllDocsPostList(doccount).
+func NewContiguousAllDocsPostList(doccount uint32) *ContiguousAllDocsPostList {
+	return &ContiguousAllDocsPostList{termfreq: doccount}
+}
+
+// GetTermfreq is PostList::get_termfreq.
+func (pl *ContiguousAllDocsPostList) GetTermfreq() uint32 { return pl.termfreq }
+
+// GetDocID is ContiguousAllDocsPostList::get_docid.
+func (pl *ContiguousAllDocsPostList) GetDocID() uint32 { return pl.did }
+
+// GetWDF is ContiguousAllDocsPostList::get_wdf.
+func (pl *ContiguousAllDocsPostList) GetWDF() uint32 { return 1 }
+
+// Next is ContiguousAllDocsPostList::next.
+func (pl *ContiguousAllDocsPostList) Next(wMin float64) error {
+	if pl.did == pl.termfreq {
+		pl.did = 0
+	} else {
+		pl.did++
+	}
+	return nil
+}
+
+// SkipTo is ContiguousAllDocsPostList::skip_to.
+func (pl *ContiguousAllDocsPostList) SkipTo(target uint32, wMin float64) error {
+	if target > pl.did {
+		if target > pl.termfreq {
+			pl.did = 0
+		} else {
+			pl.did = target
+		}
+	}
+	return nil
+}
+
+// AtEnd is ContiguousAllDocsPostList::at_end.
+func (pl *ContiguousAllDocsPostList) AtEnd() bool { return pl.did == 0 }
+
+// GetWDFUpperBound is ContiguousAllDocsPostList::get_wdf_upper_bound.
+func (pl *ContiguousAllDocsPostList) GetWDFUpperBound() uint32 { return 1 }
+
+// Description is ContiguousAllDocsPostList::get_description.
+func (pl *ContiguousAllDocsPostList) Description() string {
+	return "ContiguousAllDocsPostList(1.." + uitoa(pl.termfreq) + ")"
+}
+
+func uitoa(n uint32) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
