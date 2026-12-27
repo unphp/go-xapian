@@ -376,6 +376,11 @@ func (q *Query) postlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFr
 
 // subAndLike is Query::Internal::postlist_sub_and_like and its overrides.
 func (q *Query) subAndLike(ctx *AndContext, qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) bool {
+	if isBranch(q.Op) && len(q.Sub) == 0 {
+		// A branch with no subqueries is MatchNothing (QueryAndLike::done
+		// returns nullptr, which makes the enclosing AND MatchNothing too).
+		return false
+	}
 	switch q.Op {
 	case QTerm:
 		if q.Term == "" && termfreqs == nil {
@@ -421,6 +426,15 @@ func (q *Query) subAndLike(ctx *AndContext, qopt *QueryOptimiser, factor float64
 		return false
 	}
 	return ctx.addPostlist(p.Pl, p.Est, termfreqs)
+}
+
+// isBranch reports whether op is a branch operator (QueryBranch).
+func isBranch(op QueryOpK) bool {
+	switch op {
+	case QAnd, QOr, QAndNot, QXor, QAndMaybe, QFilter, QSynonym, QMax, QEliteSet, QNear, QPhrase:
+		return true
+	}
+	return false
 }
 
 // subOrLike is Query::Internal::postlist_sub_or_like and its overrides.

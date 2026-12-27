@@ -505,10 +505,12 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 		if p.first > p.size() {
 			p.results = nil
 		} else {
-			// nth_element from the end, then drop the first `first` items.
-			nth := len(p.results) - int(p.first)
-			nthElementResult(p.results, nth, p.mcmp)
-			p.results = p.results[nth:]
+			// nth_element over the reversed range puts the best `first`
+			// results (those that sort before *nth under mcmp) at the end of
+			// results; erase(results.end() - first, end) drops them, leaving
+			// ranks first .. first + maxitems.
+			nthElementResult(p.results, int(p.first), p.mcmp)
+			p.results = p.results[p.first:]
 		}
 	} else if maxItems == 0 {
 		p.results = nil
@@ -526,7 +528,8 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 	}
 }
 
-// nthElementResult partially orders r so that r[:nth] are the nth best.
+// nthElementResult orders r so that the `nth` results that sort first under
+// mcmp (the best) are in r[:nth]; the caller drops them.
 func nthElementResult(r []Result, nth int, mcmp MSetCmp) {
 	if nth <= 0 || nth >= len(r) {
 		return
