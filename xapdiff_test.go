@@ -145,7 +145,68 @@ func TestXapianDifferential(t *testing.T) {
 		diffBuildCorpus(t, os.Getenv("XAPIAN_DIFF_DB"), os.Getenv("XAPIAN_DIFF_QUERIES"))
 	case "run":
 		diffRunCorpus(t, os.Getenv("XAPIAN_DIFF_DB"), os.Getenv("XAPIAN_DIFF_QUERIES"), os.Getenv("XAPIAN_DIFF_OUT"))
+	case "split":
+		// XAPIAN_DIFF_DB=<src>: XAPIAN_SPLIT=<a>,<b>: copy the source's
+		// documents (data, values, terms with wdf and positions) into two
+		// glass shards, every third document going to the second.
+		diffSplitCorpus(t, os.Getenv("XAPIAN_DIFF_DB"), strings.Split(os.Getenv("XAPIAN_SPLIT"), ","))
 	}
+}
+
+// diffSplitCorpus copies a glass database into two shards so that a
+// multi-database can be compared with libxapian's add_database.
+func diffSplitCorpus(t *testing.T, src string, dsts []string) {
+	if len(dsts) != 2 {
+		t.Fatal("XAPIAN_SPLIT must list two directories")
+	}
+	in, err := OpenGlass(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	outs := make([]*Database, 2)
+	for i, d := range dsts {
+		if err := os.RemoveAll(d); err != nil {
+			t.Fatal(err)
+		}
+		outs[i], err = CreateGlass(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outs[i].Close()
+	}
+	n, _ := in.DocCount()
+	for did := uint32(1); did <= uint32(n); did++ {
+		rec, err := in.st.GetDoc(did)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec == nil {
+			continue
+		}
+		dp := in.st.(docTermsProvider)
+		terms, err := dp.DocTerms(did)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range terms {
+			terms[i].Pos, _ = in.st.(positionLister).Positions(did, terms[i].Term)
+		}
+		rec.DocID = 0
+		shard := 0
+		if did%3 == 0 {
+			shard = 1
+		}
+		if _, err := outs[shard].st.Add(rec, terms); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, o := range outs {
+		if err := o.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("split %d documents into %s and %s", n, dsts[0], dsts[1])
 }
 
 var diffRnd = rand.New(rand.NewSource(42))
@@ -179,6 +240,32 @@ var diffCjk = []string{
 }
 
 // diffVocab is a fixed word list with plenty of morphology so stemming and
+// diffOpenDatabase opens one glass database, or several combined with
+// AddDatabase when dbdir is a colon-separated list (the harness's multi-
+// database mode, mirroring Xapian::Database::add_database).
+func diffOpenDatabase(dbdir string) (*Database, error) {
+	dirs := strings.Split(dbdir, ":")
+	if len(dirs) == 1 {
+		return OpenGlass(dbdir)
+	}
+	db, err := NewDatabase()
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range dirs {
+		sh, err := OpenGlass(d)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if err := db.AddDatabase(sh); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return db, nil
+}
+
 // phrases are exercised deterministically on both sides.
 var diffVocab = strings.Fields(`
 running runs run runner study studies studying happy happiness search searching engine engines
@@ -1527,7 +1614,7 @@ func diffFlagsFor(n int) QueryParserFlag {
 }
 
 func diffRunCorpus(t *testing.T, dbdir, queries, outPath string) {
-	db, err := OpenGlass(dbdir)
+	db, err := diffOpenDatabase(dbdir)
 	if err != nil {
 		t.Fatal(err)
 	}

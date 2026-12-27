@@ -684,14 +684,14 @@ type Spy func(did uint32, weight float64)
 
 // GetLocalMSet is Matcher::get_local_mset for a database of one or more
 // local shards, without a match decider, key maker, collapser or time limit.
-func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, shardBase []uint32, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, collapseKey, collapseMax uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spies []Spy) (*MSet, error) {
+func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, collapseKey, collapseMax uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spies []Spy) (*MSet, error) {
 	if percentThreshold != 0 && (sortBy == SortVal || sortBy == SortValRel) {
 		return nil, errors.New("xapian: UnimplementedError: Use of a percentage cutoff while sorting primary by value isn't currently supported")
 	}
 	vsrc := &shardValueSource{shards: shards}
 	vsdoc := NewValueStreamDocument(vsrc)
 	vsrc.vsdoc = vsdoc
-	pltree := NewPostListTree(vsdoc, shards, shardBase, wtscheme)
+	pltree := NewPostListTree(vsdoc, shards, wtscheme)
 	pltree.vsrc = vsrc
 
 	// Weight::Internal::accumulate_stats over the shards, the RSet and the

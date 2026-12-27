@@ -62,7 +62,9 @@ func TestMultiDatabaseShards(t *testing.T) {
 	if n, err := multi.DocCount(); err != nil || n != 4 {
 		t.Fatalf("DocCount = %d, %v; want 4", n, err)
 	}
-	want := map[uint]string{1: "s1-1", 2: "s1-2", 3: "s2-1", 4: "s2-2"}
+	// Docids are interleaved as in libxapian (backends/multi.h): global
+	// docid d belongs to shard (d - 1) % n at local docid (d - 1) / n + 1.
+	want := map[uint]string{1: "s1-1", 3: "s1-2", 2: "s2-1", 4: "s2-2"}
 	for id, data := range want {
 		doc, err := multi.GetDocument(id)
 		if err != nil {
@@ -100,7 +102,7 @@ func TestMultiDatabaseShards(t *testing.T) {
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	if len(ids) != 3 || ids[0] != 1 || ids[1] != 2 || ids[2] != 3 {
-		t.Fatalf("cross-shard docids = %v, want [1 2 3]", ids)
+		t.Fatalf("cross-shard docids = %v, want [1 2 3] (s1-1, s2-1, s1-2)", ids)
 	}
 	// Read-only enforcement on the composite.
 	if err := multi.AddSynonym("a", "b"); err != ErrReadOnly {

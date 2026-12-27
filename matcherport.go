@@ -344,20 +344,17 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 		return nil, false, nil
 	}
 	var shards []matcher.ShardDB
-	var shardBase []uint32
 	switch st := e.db.st.(type) {
 	case *lockedGlassStorage:
 		shards = []matcher.ShardDB{newGlassShard(st)}
-		shardBase = []uint32{1}
 	case *multiStorage:
 		// A multi-database: every shard must be a local glass database.
-		for i, sh := range st.shards {
+		for _, sh := range st.shards {
 			l, ok := sh.(*lockedGlassStorage)
 			if !ok {
 				return nil, false, nil
 			}
 			shards = append(shards, newGlassShard(l))
-			shardBase = append(shardBase, st.bases[i]+1)
 		}
 	default:
 		return nil, false, nil
@@ -437,7 +434,7 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 		})
 	}
 	res, err := matcher.GetLocalMSet(uint32(first), uint32(maxItems), wt,
-		shards, shardBase, queries, qlen, nil,
+		shards, queries, qlen, nil,
 		uint32(checkAtLeast), collapseKey, collapseMax, e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, spies)
 	if err != nil {
 		return nil, true, err

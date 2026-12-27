@@ -1,7 +1,10 @@
-// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2007,2008,2009,2010,2011,2012,2013,2014,2015,2016,2017,2018,2019,2021,2024 Olly Betts
+// Copyright (C) 2007 Lemur Consulting Ltd
 // Copyright (C) 2026 unphp (Go port).
 //
-// Ported from xapian-core 2.2.1: api/database.cc (multi-database).
+// Ported from xapian-core 2.2.1: backends/multi.h (shard_docid,
+// shard_number, unshard), backends/multi/multi_database.cc (the shard routing
+// of Database::Internal's methods) and api/database.cc (add_database).
 // multi-database sharding
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -15,15 +18,28 @@ import (
 // multiStorage presents multiple storage shards as one read-only database,
 // mirroring Xapian's Database::add_database() multi-database behaviour.
 //
-// Docids are mapped by adding a per-shard offset: shard i's local docid is
-// shifted by the sum of the maximum docids of all preceding shards.  This
-// matches Xapian's convention (and preserves gaps left by deleted documents).
+// Docids are interleaved as in libxapian (backends/multi.h): global docid d
+// belongs to shard (d - 1) % n at local docid (d - 1) / n + 1, and local
+// docid s of shard i is global docid (s - 1) * n + i + 1.
 type multiStorage struct {
 	shards []storage
 	owned  []bool // owned[i] means Close() should close shards[i]
-	bases  []uint32
-	maxDoc uint32 // maximum global docid in any shard
 	closed bool
+}
+
+// shardDocid is backends/multi.h shard_docid: the local docid of global did.
+func shardDocid(did uint32, nShards int) uint32 {
+	return (did-1)/uint32(nShards) + 1
+}
+
+// shardNumber is backends/multi.h shard_number.
+func shardNumber(did uint32, nShards int) int {
+	return int((did - 1) % uint32(nShards))
+}
+
+// unshard is backends/multi.h unshard: the global docid of shard_did in shard.
+func unshard(shardDid, shard uint32, nShards int) uint32 {
+	return (shardDid-1)*uint32(nShards) + shard + 1
 }
 
 func newMultiStorage(shards ...storage) *multiStorage {
@@ -36,28 +52,35 @@ func newMultiStorage(shards ...storage) *multiStorage {
 
 func newMultiStorageOwned(shards []storage, owned []bool) *multiStorage {
 	m := &multiStorage{}
-	base := uint32(0)
 	for i, sh := range shards {
 		if sh == nil {
 			continue
 		}
 		m.shards = append(m.shards, sh)
-		m.bases = append(m.bases, base)
 		o := false
 		if i < len(owned) {
 			o = owned[i]
 		}
 		m.owned = append(m.owned, o)
-		last := uint32(0)
-		if n := sh.NextDocID(); n > 0 {
-			last = n - 1
-		}
-		if base+last > m.maxDoc {
-			m.maxDoc = base + last
-		}
-		base += last
 	}
 	return m
+}
+
+// lastDocID is MultiDatabase::get_last_docid: the largest global docid any
+// shard's last docid maps to.
+func (m *multiStorage) lastDocID() uint32 {
+	n := len(m.shards)
+	var last uint32
+	for i, sh := range m.shards {
+		l := sh.NextDocID()
+		if l == 0 {
+			continue
+		}
+		if d := unshard(l-1, uint32(i), n); d > last {
+			last = d
+		}
+	}
+	return last
 }
 
 // shardsInfo returns the storage shards behind db (flattening an existing
@@ -81,7 +104,7 @@ func (m *multiStorage) DocCount() uint32 {
 	return n
 }
 
-func (m *multiStorage) NextDocID() uint32 { return m.maxDoc + 1 }
+func (m *multiStorage) NextDocID() uint32 { return m.lastDocID() + 1 }
 
 func (m *multiStorage) TotalDocLen() uint64 {
 	var n uint64
@@ -158,6 +181,7 @@ func (m *multiStorage) TermsWithPrefix(prefix string) []string {
 
 func (m *multiStorage) PostingsNoPos(term string) ([]posting, error) {
 	var out []posting
+	n := len(m.shards)
 	for i, sh := range m.shards {
 		var pl []posting
 		var err error
@@ -169,9 +193,8 @@ func (m *multiStorage) PostingsNoPos(term string) ([]posting, error) {
 		if err != nil {
 			return nil, err
 		}
-		base := m.bases[i]
 		for _, p := range pl {
-			out = append(out, posting{DocID: p.DocID + base, Wdf: p.Wdf})
+			out = append(out, posting{DocID: unshard(p.DocID, uint32(i), n), Wdf: p.Wdf})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DocID < out[j].DocID })
@@ -181,6 +204,8 @@ func (m *multiStorage) PostingsNoPos(term string) ([]posting, error) {
 // WdfUpperBound / DocLengthLowerBound combine the shards' bounds.
 // DocLenTable concatenates the shards' tables with the shard offsets.
 func (m *multiStorage) DocLenTable() []uint32 {
+	// Indexed by global docid - 1.
+	n := len(m.shards)
 	var out []uint32
 	for i, sh := range m.shards {
 		tp, ok := sh.(docLenTableProvider)
@@ -191,11 +216,13 @@ func (m *multiStorage) DocLenTable() []uint32 {
 		if t == nil {
 			return nil
 		}
-		base := m.bases[i]
-		for len(out) < int(base)+len(t) {
-			out = append(out, 0)
+		for d, l := range t {
+			g := unshard(uint32(d)+1, uint32(i), n)
+			for len(out) < int(g) {
+				out = append(out, 0)
+			}
+			out[g-1] = l
 		}
-		copy(out[base:], t)
 	}
 	return out
 }
@@ -238,14 +265,14 @@ func (m *multiStorage) DocLengthLowerBound() uint32 {
 
 func (m *multiStorage) Postings(term string) ([]posting, error) {
 	var out []posting
+	n := len(m.shards)
 	for i, sh := range m.shards {
 		pl, err := sh.Postings(term)
 		if err != nil {
 			return nil, err
 		}
-		base := m.bases[i]
 		for _, p := range pl {
-			p.DocID += base
+			p.DocID = unshard(p.DocID, uint32(i), n)
 			out = append(out, p)
 		}
 	}
@@ -253,79 +280,59 @@ func (m *multiStorage) Postings(term string) ([]posting, error) {
 }
 
 func (m *multiStorage) GetDoc(docID uint32) (*docRecord, error) {
-	for i, sh := range m.shards {
-		base := m.bases[i]
-		local := docID - base
-		if docID <= base || local == 0 {
-			continue
-		}
-		// Only ask this shard when the docid falls within its range.  The range
-		// end is derived from the shard's current NextDocID so a shard that has
-		// grown since the composite was built is still handled conservatively.
-		if n := sh.NextDocID(); n > 0 && local >= n {
-			continue
-		}
-		rec, err := sh.GetDoc(local)
-		if err != nil {
-			return nil, err
-		}
-		if rec != nil {
-			rec.DocID = docID
-			return rec, nil
-		}
+	if docID == 0 || len(m.shards) == 0 {
+		return nil, nil
 	}
-	return nil, nil
+	i := shardNumber(docID, len(m.shards))
+	rec, err := m.shards[i].GetDoc(shardDocid(docID, len(m.shards)))
+	if err != nil {
+		return nil, err
+	}
+	if rec != nil {
+		rec.DocID = docID
+	}
+	return rec, nil
 }
 
 // DocLen returns the length of a document in one of the shards, using the
 // shard's fast length table when available.
 func (m *multiStorage) DocLen(docID uint32) uint32 {
-	if docID == 0 {
+	if docID == 0 || len(m.shards) == 0 {
 		return 0
 	}
-	for i, sh := range m.shards {
-		base := m.bases[i]
-		local := docID - base
-		if docID <= base || local == 0 {
-			continue
-		}
-		if n := sh.NextDocID(); n > 0 && local >= n {
-			continue
-		}
-		if p, ok := sh.(docLenProvider); ok {
-			return p.DocLen(local)
-		}
-		rec, err := sh.GetDoc(local)
-		if err != nil {
-			return 0
-		}
-		if rec != nil {
-			return rec.DocLen
-		}
+	sh := m.shards[shardNumber(docID, len(m.shards))]
+	local := shardDocid(docID, len(m.shards))
+	if p, ok := sh.(docLenProvider); ok {
+		return p.DocLen(local)
+	}
+	rec, err := sh.GetDoc(local)
+	if err != nil {
+		return 0
+	}
+	if rec != nil {
+		return rec.DocLen
 	}
 	return 0
 }
 
+// ShardStatsFor gives ExpandStats::accumulate's per-shard statistics: the
+// shard owning did, and that shard's term frequency and document count.
+func (m *multiStorage) ShardStatsFor(did uint32, term string) (int, uint32, uint32) {
+	i := shardNumber(did, len(m.shards))
+	ti, _ := m.shards[i].TermInfo(term)
+	return i, ti.DocFreq, m.shards[i].DocCount()
+}
+
 // DocTerms returns a document's term list from the shard that owns it.
 func (m *multiStorage) DocTerms(docID uint32) ([]termPosting, error) {
-	if docID == 0 {
+	if docID == 0 || len(m.shards) == 0 {
 		return nil, nil
 	}
-	for i, sh := range m.shards {
-		base := m.bases[i]
-		local := docID - base
-		if docID <= base || local == 0 {
-			continue
-		}
-		if n := sh.NextDocID(); n > 0 && local >= n {
-			continue
-		}
-		if p, ok := sh.(docTermsProvider); ok {
-			return p.DocTerms(local)
-		}
-		return nil, errDocTermsUnavailable
+	sh := m.shards[shardNumber(docID, len(m.shards))]
+	if p, ok := sh.(docTermsProvider); ok {
+		return p.DocTerms(shardDocid(docID, len(m.shards)))
 	}
-	return nil, nil
+	return nil, errDocTermsUnavailable
 }
 
 func (m *multiStorage) unsupported(op string) error {

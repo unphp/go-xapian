@@ -195,7 +195,9 @@ func (e *Enquire) SetExpansionScheme(name string, expandK ...float64) error {
 // GetESet computes query-expansion terms weighted by their occurrence in the
 // documents marked relevant in rset.  maxItems is the maximum number of terms
 // returned.  By default (scheme "prob", expand_k=1) this mirrors Xapian 2.2.1's
-// get_eset(..., ESet::USE_EXACT_TERMFREQ not needed on single DB).
+// get_eset(..., ESet::USE_EXACT_TERMFREQ not needed on single DB); with
+// several shards the term frequency is estimated from the shards the RSet
+// touches (ExpandWeight::collect_stats).
 //
 // Query terms are excluded unless ExpandIncludeQueryTerms is passed via
 // WithESetFlags.  The ESet is ordered by descending weight, then lexically
@@ -204,6 +206,65 @@ type rsetTermStats struct {
 	rtermfreq       int
 	rcollectionFreq float64
 	multiplier      float64
+	// dbsize / termfreq are ExpandStats::dbsize / termfreq: summed over
+	// the shards seen in the RSet, once per shard.
+	dbsize   uint32
+	termfreq uint32
+	dbsSeen  map[int]bool
+}
+
+// accumulate is ExpandStats::accumulate (expand/expandweight.h): the RSet
+// statistics of one term in one relevant document, with the owning shard's
+// term frequency and document count added once per shard seen.
+func (c *rsetTermStats) accumulate(shard int, wdf, doclen, subTf, subDbsize uint32, avlen, expandK float64) {
+	if wdf == 0 {
+		wdf = 1
+	}
+	c.rtermfreq++
+	c.rcollectionFreq += float64(wdf)
+	c.multiplier += (expandK + 1) * float64(wdf) / (expandK*float64(doclen)/avlen + float64(wdf))
+	if !c.dbsSeen[shard] {
+		c.dbsSeen[shard] = true
+		c.dbsize += subDbsize
+		c.termfreq += subTf
+	}
+}
+
+// shardStatter is an optional storage capability of multi-databases giving
+// the per-shard statistics ExpandStats::accumulate needs for a document and
+// term (GlassTermList::accumulate_stats plus the shard's get_freqs).
+type shardStatter interface {
+	ShardStatsFor(did uint32, term string) (shard int, subTf, subDbsize uint32)
+}
+
+// shardStatsFor is the shard index and the shard's term frequency and
+// document count for accumulate; a single database is one shard holding
+// every document, so its collected statistics are already exact.
+func shardStatsFor(st storage, did uint32, term string, dbSize float64) (int, uint32, uint32) {
+	if ss, ok := st.(shardStatter); ok {
+		return ss.ShardStatsFor(did, term)
+	}
+	ti, _ := st.TermInfo(term)
+	return 0, ti.DocFreq, uint32(dbSize)
+}
+
+// collectStats is ExpandWeight::collect_stats: the term frequency over the
+// shards seen in the RSet, scaled to the whole database unless every shard
+// was seen or exact term frequencies were asked for.
+func collectStats(c *rsetTermStats, ti termInfo, dbSize, rsize uint32, useExact bool) termInfo {
+	if c.dbsize == dbSize {
+		ti.DocFreq = c.termfreq
+		return ti
+	}
+	if useExact {
+		return ti
+	}
+	tf := uint32(float64(c.termfreq)*float64(dbSize)/float64(c.dbsize) + 0.5)
+	if ub := dbSize - (rsize - uint32(c.rtermfreq)); tf > ub {
+		tf = ub
+	}
+	ti.DocFreq = tf
+	return ti
 }
 
 func (e *Enquire) GetESet(maxItems uint, rset *RSet, opts ...ESetOption) (*ESet, error) {
@@ -271,19 +332,13 @@ func (e *Enquire) GetESet(maxItems uint, rset *RSet, opts ...ESetOption) (*ESet,
 					cfg.flags&ExpandIncludeQueryTerms == 0 {
 					continue
 				}
-				wdf := tp.Wdf
-				if wdf == 0 {
-					wdf = 1 // boolean terms contribute with wdf 1, as in Xapian
-				}
 				c := candidates[tp.Term]
 				if c == nil {
-					c = &rsetTermStats{}
+					c = &rsetTermStats{dbsSeen: map[int]bool{}}
 					candidates[tp.Term] = c
 				}
-				c.rtermfreq++
-				c.rcollectionFreq += float64(wdf)
-				c.multiplier += (e.expandK + 1) * float64(wdf) /
-					(e.expandK*float64(docLen)/avgLen + float64(wdf))
+				shard, subTf, subDbsize := shardStatsFor(st, uint32(id), tp.Term, dbSize)
+				c.accumulate(shard, tp.Wdf, docLen, subTf, subDbsize, avgLen, e.expandK)
 			}
 		}
 		if okAll {
@@ -294,6 +349,7 @@ func (e *Enquire) GetESet(maxItems uint, rset *RSet, opts ...ESetOption) (*ESet,
 					continue
 				}
 				ebound++
+				ti = collectStats(c, ti, uint32(dbSize), uint32(rsize), cfg.flags&ExpandUseExactTermFreq != 0)
 				wt := e.expansionWeight(c.rtermfreq, c.rcollectionFreq, c.multiplier, rsize, dbSize, ti)
 				if wt <= cfg.minWeight {
 					continue

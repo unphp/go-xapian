@@ -33,8 +33,8 @@ type PostListTree struct {
 
 // NewPostListTree is PostListTree(vsdoc, db, wtscheme).  BM25Weight needs the
 // document length for get_sumpart and nothing else.
-func NewPostListTree(vsdoc *ValueStreamDocument, shards []ShardDB, shardBase []uint32, wtscheme Weight) *PostListTree {
-	t := &PostListTree{vsdoc: vsdoc, shards: shards, shardBase: shardBase, needDoclen: true}
+func NewPostListTree(vsdoc *ValueStreamDocument, shards []ShardDB, wtscheme Weight) *PostListTree {
+	t := &PostListTree{vsdoc: vsdoc, shards: shards, needDoclen: true}
 	if _, isBool := wtscheme.(BoolWeight); isBool {
 		t.needDoclen = false
 	}
@@ -105,7 +105,13 @@ func (t *PostListTree) unshard(shardDid uint32, shard int) uint32 {
 	if len(t.shards) == 1 {
 		return shardDid
 	}
-	return t.shardBase[shard] + shardDid - 1
+	return Unshard(shardDid, uint32(shard), len(t.shards))
+}
+
+// Unshard is backends/multi.h unshard: the global docid of shardDid in shard
+// shard of nShards.
+func Unshard(shardDid, shard uint32, nShards int) uint32 {
+	return (shardDid-1)*uint32(nShards) + shard + 1
 }
 
 // GetDoclength is PostListTree::get_doclength.
