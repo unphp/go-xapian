@@ -436,6 +436,11 @@ func (pl *PostList) Next(wMin float64) error {
 // to the table's pool.  The list must not be used afterwards.
 func (pl *PostList) Release() {
 	pl.releaseCursor()
+	if pl.positionList != nil {
+		// ~GlassRePositionList: its cursor goes with the list.
+		pl.positionList.cursor.release()
+		pl.positionList = nil
+	}
 	pl.isAtEnd = true
 }
 

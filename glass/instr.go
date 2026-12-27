@@ -58,3 +58,15 @@ func InstrReset() {
 	InstrCount = [InstrN]uint64{}
 	InstrNS = [InstrN]float64{}
 }
+
+// InstrBlocks records the distinct block numbers read (tests only).
+var InstrBlocks = map[string]map[uint32]uint64{}
+
+func instrBlock(name string, n uint32) {
+	m := InstrBlocks[name]
+	if m == nil {
+		m = map[uint32]uint64{}
+		InstrBlocks[name] = m
+	}
+	m[n]++
+}

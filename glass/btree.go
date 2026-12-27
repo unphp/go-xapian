@@ -198,6 +198,9 @@ func (t *Table) readBlockInto(n uint32, buf []byte) error {
 		copy(buf, b)
 		return nil
 	}
+	if InstrOn {
+		instrBlock(t.name, n)
+	}
 	if err := t.preadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
 		return fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
 	}
