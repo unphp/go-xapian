@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/unphp/go-xapian/glass"
@@ -34,6 +35,11 @@ type glassStorage struct {
 	termMu    sync.Mutex
 	// postingsCache holds position-less posting slices (immutable).
 	postingsCache map[string][]posting
+	// valueChunks caches the most recently decoded value-stream chunk per
+	// slot (immutable once decoded).  Value lookups arrive in docid order
+	// (sort keys, collapse keys, GetDoc of consecutive documents), so one
+	// chunk serves many lookups.
+	valueChunks map[uint32]*glass.ValueChunk
 
 	docLens map[uint32]uint32
 	// docLensLoaded caches loadDocLens' outcome; readers are serialised by
@@ -213,6 +219,55 @@ func (gs *glassStorage) AllTerms() []string {
 	}
 	sort.Strings(terms)
 	gs.terms = terms
+	return terms
+}
+
+// TermsWithPrefix enumerates the terms starting with prefix in ascending
+// order by seeking the postlist B-tree to the first key of that range
+// (Xapian::GlassAllTermsList with a prefix) instead of scanning the whole
+// dictionary.  The same skip rules as AllTerms apply; the first key that
+// decodes to a term without the prefix ends the range.
+func (gs *glassStorage) TermsWithPrefix(prefix string) []string {
+	if prefix == "" {
+		return gs.AllTerms()
+	}
+	terms := []string{}
+	c := gs.tables[glass.Postlist].Cursor()
+	// find_entry semantics: the cursor stops on the last key <= the search
+	// key.  An exact hit is the term "prefix" itself (first chunk key) and
+	// starts the range; otherwise step past the predecessor (or rewind when
+	// the search key precedes every key in the table).
+	exact, err := c.FindGE(glass.PostlistKey(prefix))
+	if err != nil {
+		return terms
+	}
+	if !exact {
+		if !c.Valid() {
+			if err := c.Rewind(); err != nil {
+				return terms
+			}
+		}
+		if err := c.Next(); err != nil {
+			return terms
+		}
+	}
+	for c.Valid() {
+		key := c.Key()
+		if len(key) != 0 && key[0] != 0 {
+			if term, n := readGlassStringPreservingSort(key); n == len(key) {
+				if !strings.HasPrefix(term, prefix) {
+					break
+				}
+				terms = append(terms, term)
+			}
+		}
+		if err := c.Next(); err != nil {
+			return terms
+		}
+	}
+	// Keys are ordered by the (order-preserving) encoded term, which is the
+	// term order for every term libxapian can write; sort defensively anyway.
+	sort.Strings(terms)
 	return terms
 }
 
@@ -510,8 +565,13 @@ func (gs *glassStorage) loadValues(docID uint32, rec *docRecord) error {
 	return nil
 }
 
-// value reads one stored value by locating its value stream chunk.
+// value reads one stored value by locating its value stream chunk.  The
+// chunk covering docID is remembered per slot so that a later lookup for a
+// docid inside the same chunk needs no B-tree descent or tag decompression.
 func (gs *glassStorage) value(docID, slot uint32) (*string, error) {
+	if vc := gs.valueChunks[slot]; vc != nil && valueChunkCovers(vc, docID) {
+		return valueInChunk(vc, docID), nil
+	}
 	c := gs.tables[glass.Postlist].Cursor()
 	found, err := c.FindGE(glass.ValueChunkKey(slot, docID))
 	if err != nil {
@@ -543,15 +603,49 @@ func (gs *glassStorage) value(docID, slot uint32) (*string, error) {
 	if err != nil {
 		return nil, glassReadError(err)
 	}
-	for _, e := range vc.Entries {
-		if e.DocID == docID {
-			return &e.Value, nil
-		}
-		if e.DocID > docID {
-			return nil, nil
+	if gs.valueChunks == nil {
+		gs.valueChunks = map[uint32]*glass.ValueChunk{}
+	}
+	gs.valueChunks[slot] = vc
+	return valueInChunk(vc, docID), nil
+}
+
+// valueChunkCovers reports whether docID lies between a chunk's first and
+// last docid (docids without a value in the slot are simply absent from
+// the entry list).
+func valueChunkCovers(vc *glass.ValueChunk, docID uint32) bool {
+	if len(vc.Entries) == 0 || docID < vc.Entries[0].DocID {
+		return false
+	}
+	return docID <= vc.Entries[len(vc.Entries)-1].DocID
+}
+
+// valueInChunk returns the entry for docID, or nil when it has no value.
+func valueInChunk(vc *glass.ValueChunk, docID uint32) *string {
+	lo, hi := 0, len(vc.Entries)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if vc.Entries[mid].DocID < docID {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
 	}
-	return nil, nil
+	if lo < len(vc.Entries) && vc.Entries[lo].DocID == docID {
+		return &vc.Entries[lo].Value
+	}
+	return nil
+}
+
+// ValueAt returns the value stored in slot for docID, or "" when the
+// document has no value in that slot.  It is the single-slot counterpart of
+// GetDoc used by sort and collapse keys (Xapian::ValueStreamDocument).
+func (gs *glassStorage) ValueAt(docID, slot uint32) (string, error) {
+	v, err := gs.value(docID, slot)
+	if err != nil || v == nil {
+		return "", err
+	}
+	return *v, nil
 }
 
 // ValueCount returns a value slot's statistics.
@@ -679,6 +773,7 @@ func (gs *glassStorage) Close() error {
 func (gs *glassStorage) resetCaches() {
 	gs.postCache = map[string]*glass.PostingList{}
 	gs.postingsCache = map[string][]posting{}
+	gs.valueChunks = map[uint32]*glass.ValueChunk{}
 	gs.docCache = map[uint32]*docRecord{}
 	gs.terms = nil
 	gs.docLens = nil
@@ -752,6 +847,8 @@ type lockedGlassStorage struct {
 }
 
 var _ storage = (*lockedGlassStorage)(nil)
+var _ termsPrefixProvider = (*lockedGlassStorage)(nil)
+var _ slotValueReader = (*lockedGlassStorage)(nil)
 var _ docLenProvider = (*lockedGlassStorage)(nil)
 var _ docTermsProvider = (*lockedGlassStorage)(nil)
 var _ positionLister = (*lockedGlassStorage)(nil)
@@ -790,6 +887,18 @@ func (l *lockedGlassStorage) AllTerms() []string {
 	l.rlock()
 	defer l.runlock()
 	return l.glassStorage.AllTerms()
+}
+
+func (l *lockedGlassStorage) TermsWithPrefix(prefix string) []string {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.TermsWithPrefix(prefix)
+}
+
+func (l *lockedGlassStorage) ValueAt(docID, slot uint32) (string, error) {
+	l.rlock()
+	defer l.runlock()
+	return l.glassStorage.ValueAt(docID, slot)
 }
 func (l *lockedGlassStorage) PostingsNoPos(term string) ([]posting, error) {
 	l.rlock()

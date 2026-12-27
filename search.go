@@ -252,6 +252,38 @@ func (m *MSet) Document(i int) (*Document, error) {
 	return docFromRecord(rec), nil
 }
 
+// slotValues returns one value slot for every hit ("" when absent), reading
+// just that slot's value stream when the storage supports it — the
+// Xapian::ValueStreamDocument path the native matcher uses for sort and
+// collapse keys — and falling back to whole documents otherwise.  Hits are
+// visited in their given order, so docid-ordered hits reuse one decoded
+// chunk for many lookups.
+func (e *Enquire) slotValues(hits []Result, slot uint32) (map[uint]string, error) {
+	values := make(map[uint]string, len(hits))
+	if vr, ok := e.db.st.(slotValueReader); ok {
+		for _, h := range hits {
+			v, err := vr.ValueAt(uint32(h.DocID), slot)
+			if err != nil {
+				return nil, err
+			}
+			if v != "" {
+				values[h.DocID] = v
+			}
+		}
+		return values, nil
+	}
+	for _, h := range hits {
+		rec, err := e.db.st.GetDoc(uint32(h.DocID))
+		if err != nil {
+			return nil, err
+		}
+		if rec != nil && rec.Values[ValueSlot(slot)] != "" {
+			values[h.DocID] = rec.Values[ValueSlot(slot)]
+		}
+	}
+	return values, nil
+}
+
 // GetMSet executes the current query and returns up to maxItems results
 // starting at position first (0-based), ranked by relevance or value slot.
 func (e *Enquire) GetMSet(first, maxItems uint) (*MSet, error) {
@@ -388,12 +420,9 @@ func (e *Enquire) getMSet(first, maxItems uint, allowPruning bool) (*MSet, error
 	}
 
 	if e.sortByValue {
-		values := make(map[uint]string, len(hits))
-		for _, h := range hits {
-			rec, err := e.db.st.GetDoc(uint32(h.DocID))
-			if err == nil && rec != nil {
-				values[h.DocID] = rec.Values[e.sortSlot]
-			}
+		values, err := e.slotValues(hits, uint32(e.sortSlot))
+		if err != nil {
+			return nil, err
 		}
 		sort.Slice(hits, func(i, j int) bool {
 			cmp := bytes.Compare([]byte(values[hits[i].DocID]), []byte(values[hits[j].DocID]))
@@ -415,15 +444,9 @@ func (e *Enquire) getMSet(first, maxItems uint, allowPruning bool) (*MSet, error
 	// at most collapseMax documents per non-empty key value; the counts
 	// are exact because every match was evaluated.
 	if e.collapseSet && e.collapseMax != 0 && len(hits) > 0 {
-		keys := make(map[uint]string, len(hits))
-		for _, h := range hits {
-			rec, err := e.db.st.GetDoc(uint32(h.DocID))
-			if err != nil {
-				return nil, err
-			}
-			if rec != nil {
-				keys[h.DocID] = rec.Values[e.collapseKey]
-			}
+		keys, err := e.slotValues(hits, uint32(e.collapseKey))
+		if err != nil {
+			return nil, err
 		}
 		total := make(map[string]uint, len(hits))
 		for _, h := range hits {
@@ -1803,17 +1826,55 @@ func assignDistinctPositions(lists [][]uint32, start uint32, window uint64) bool
 // are prefixed terms such as Zstems; Context::expand_wildcard), and a
 // positive limit keeps only the limit most frequent terms
 // (WILDCARD_LIMIT_MOST_FREQUENT).
-func (ev *evaluator) expandTerms(prefix string, limit int, test func(term string) bool) map[string]struct{} {
+// fixedPrefix returns the literal head of a wildcard pattern: everything
+// before the first wildcard character (Xapian::QueryWildcard's fixed prefix).
+func fixedPrefix(pattern string) string {
+	for i, r := range pattern {
+		if r == '*' || r == '?' {
+			return pattern[:i]
+		}
+	}
+	return pattern
+}
+
+// expandTerms enumerates the candidate terms of an expanded query: every term
+// starting with prefix+head, in storage order.  test receives the candidate
+// relative to prefix (the field prefix), so head may be re-matched by the
+// pattern's glob.  head is "" when the pattern has no literal head (fuzzy
+// queries, leading wildcards).
+func (ev *evaluator) expandTerms(prefix, head string, limit int, test func(term string) bool) map[string]struct{} {
 	terms := make(map[string]struct{})
-	skipUcase := prefix == ""
+	// A non-empty literal prefix narrows the scan to that key range when the
+	// storage can seek (glass: Cursor.FindGE on the first-chunk key); every
+	// term of the range is then returned already prefixed.  pack_string_
+	// preserving_sort is order preserving, so a term prefix corresponds to a
+	// contiguous key range and the first key outside it ends the enumeration.
+	var candidates []string
+	prefixed := false
+	if start := prefix + head; start != "" {
+		if tp, ok := ev.st.(termsPrefixProvider); ok {
+			// An empty result is a real answer (no term has the prefix);
+			// only a storage without the capability falls back to AllTerms.
+			candidates = tp.TermsWithPrefix(start)
+			prefixed = true
+		}
+	}
+	if !prefixed {
+		// AllTerms materialises the whole dictionary once per handle; only
+		// pay for it when the scan really covers every term.
+		candidates = ev.st.AllTerms()
+	}
+	// A leading wildcard (no fixed prefix at all) must not expand into
+	// uppercase-prefixed terms (Xapian::Context::expand_wildcard).
+	skipUcase := prefix+head == ""
 	skipping := false
-	for _, term := range ev.st.AllTerms() {
-		if skipping {
+	for _, term := range candidates {
+		if !prefixed && skipping {
 			if term[0] <= 'Z' {
 				continue
 			}
 			skipping = false
-		} else if skipUcase && term[0] >= 'A' {
+		} else if !prefixed && skipUcase && term[0] >= 'A' {
 			skipUcase = false
 			if term[0] <= 'Z' {
 				skipping = true
@@ -1821,7 +1882,7 @@ func (ev *evaluator) expandTerms(prefix string, limit int, test func(term string
 			}
 		}
 		if prefix != "" {
-			if !strings.HasPrefix(term, prefix) {
+			if !prefixed && !strings.HasPrefix(term, prefix) {
 				continue
 			}
 			term = term[len(prefix):]
@@ -1859,7 +1920,7 @@ func (ev *evaluator) expandTerms(prefix string, limit int, test func(term string
 }
 
 func (ev *evaluator) evalWildcard(node *queryNode) (*scoreSet, error) {
-	terms := ev.expandTerms(node.prefix, node.limit, func(term string) bool {
+	terms := ev.expandTerms(node.prefix, fixedPrefix(node.term), node.limit, func(term string) bool {
 		return globMatch(node.term, term)
 	})
 	return ev.combinedTermScores(terms)
@@ -1868,7 +1929,7 @@ func (ev *evaluator) evalWildcard(node *queryNode) (*scoreSet, error) {
 func (ev *evaluator) evalFuzzy(node *queryNode) (*scoreSet, error) {
 	maxDist := int(node.distance)
 	queryRunes := []rune(node.term)
-	terms := ev.expandTerms(node.prefix, node.limit, func(term string) bool {
+	terms := ev.expandTerms(node.prefix, "", node.limit, func(term string) bool {
 		return editDistance(queryRunes, []rune(term), maxDist) <= maxDist
 	})
 	return ev.combinedTermScores(terms)

@@ -7,7 +7,10 @@
 
 package xapian
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // multiStorage presents multiple storage shards as one read-only database,
 // mirroring Xapian's Database::add_database() multi-database behaviour.
@@ -115,6 +118,33 @@ func (m *multiStorage) AllTerms() []string {
 	set := make(map[string]struct{})
 	for _, sh := range m.shards {
 		for _, t := range sh.AllTerms() {
+			set[t] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for t := range set {
+		out = append(out, t)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TermsWithPrefix unions the prefixed terms of every shard (each shard's
+// prefix provider is used when available) in ascending order.
+func (m *multiStorage) TermsWithPrefix(prefix string) []string {
+	set := make(map[string]struct{})
+	for _, sh := range m.shards {
+		var ts []string
+		if tp, ok := sh.(termsPrefixProvider); ok {
+			ts = tp.TermsWithPrefix(prefix)
+		} else {
+			for _, t := range sh.AllTerms() {
+				if strings.HasPrefix(t, prefix) {
+					ts = append(ts, t)
+				}
+			}
+		}
+		for _, t := range ts {
 			set[t] = struct{}{}
 		}
 	}
