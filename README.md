@@ -7,7 +7,6 @@ A **pure-Go, cgo-free reimplementation** of the [../cgo-xapian](../cgo-xapian) X
 - **Module path:** `github.com/unphp/go-xapian` (same as the cgo version; switch a consumer's `replace` directive to this directory and no import or call site changes)
 - **Licence:** **GPL-3.0-or-later** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). This module uses no cgo and links no libxapian, but it is a **line-by-line Go port** of libxapian 2.2.1's algorithms and therefore a derivative work, so it carries the GPL; see the Licence section below.
 
-**Technical maintenance documentation (Chinese):** [docs/TECHNICAL.md](docs/TECHNICAL.md) — package layers, glass on-disk layout and B-tree, write/read paths, BM25 and query evaluation, replication, verification methodology, and a point-by-point check of common Xapian claims.
 
 ## Relationship to the cgo original
 
@@ -23,7 +22,7 @@ A **pure-Go, cgo-free reimplementation** of the [../cgo-xapian](../cgo-xapian) X
 
 ## Parity evidence
 
-> The 2026-12 full audit (32 defects found and fixed, 731 official QueryParser vectors, a 963-query end-to-end differential against libxapian, `-race`, before/after performance) is in [docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md) (Chinese).
+> The 2026-12 full audit found and fixed 35 defects (glass level-3 B-tree lost writes, blocking writer lock, double buffer release, protocol OOMs, …); the numbers below are from after it.
 
 1. **Stemming:** differential-tested against libxapian 2.2.1's own `Stem("english")` on **59,258 words → 0 mismatches**. 167 golden vectors extracted from real Xapian are embedded in `stemmer_test.go`, covering every Porter2 rule family (exceptions, steps 0–5, region prefixes, dying/flying-style y-ing specials, -logy handling, short-syllable edges).
 2. **API/semantics:** the original module's full test suite (`xapian_test.go` — indexing, ranked search, BM25 ordering, delete/replace, read-only enforcement, concurrency, TermGenerator, prefixes, value-slot sorting…) passes **verbatim, unmodified**.
@@ -47,7 +46,7 @@ built libxapian 2.2.1 (Snowball/generated source included):
 - **Stemmer:** `Stem` language names are now case-sensitive (like Xapian) and `en-gb`/`en-us`/`english-us` aliases were removed.
 - **ESet:** candidate collection now walks the RSet documents' term lists (`docterms` in the base segment) instead of scanning every term; weights match libxapian for `prob` and `bo1`.
 
-**The QueryParser is now a line-by-line port of libxapian 2.2.1's parser** (the lemon-generated LALR tables plus a port of `main_lex_loop`/`parse_term`). It is regression-tested against the **665 official vectors** extracted from libxapian's own `tests/api_queryparser.cc` (query string → expected AST description or error): **665/665 match**, covering boolean operators and precedence, love/hate, NEAR/ADJ with `/N`, phrases, field prefixes, FLAG_PURE_NOT, STEM_ALL/STEM_ALL_Z, fuzzy `~N`, FLAG_BOOLEAN_ANY_CASE, CJK n-grams and the native leniency rules (unclosed brackets/quotes are closed implicitly; a syntax error re-parses without boolean features, so `a NEAR b c` degrades to a word list and a lone `-foo` means `foo`). The previous hand-written recursive-descent parser disagreed with libxapian on a dozen input classes (see TECHNICAL.md §8.0).
+**The QueryParser is now a line-by-line port of libxapian 2.2.1's parser** (the lemon-generated LALR tables plus a port of `main_lex_loop`/`parse_term`). It is regression-tested against the **665 official vectors** extracted from libxapian's own `tests/api_queryparser.cc` (query string → expected AST description or error): **665/665 match**, covering boolean operators and precedence, love/hate, NEAR/ADJ with `/N`, phrases, field prefixes, FLAG_PURE_NOT, STEM_ALL/STEM_ALL_Z, fuzzy `~N`, FLAG_BOOLEAN_ANY_CASE, CJK n-grams and the native leniency rules (unclosed brackets/quotes are closed implicitly; a syntax error re-parses without boolean features, so `a NEAR b c` degrades to a word list and a lone `-foo` means `foo`). The previous hand-written recursive-descent parser disagreed with libxapian on a dozen input classes (field prefixes dropped, leading wildcards matching everything, NEAR operands stemmed, …).
 
 Verified numbers: 665/731 official QueryParser vectors, 59,258-word stemmer differential (0 mismatches), 52,529-value
 `sortable_serialise` differential (0 mismatches), 5,000-word/1,000-query spelling
@@ -347,7 +346,7 @@ differential tests against libxapian in this repository (see *Parity evidence*).
    sends per-table files, and it likewise treats a single-file database as
    read-only.
 9. **Other backends.**  No in-memory or honey backend, no `WritableDatabase`
-10. **Check tool — implemented.** `glass.Check` / `cmd/xapian-check` is the equivalent of native `xapian-check`: block-by-block B-tree invariants for all six tables plus cross-checks between postlist and termlist, positions and termlists, value streams and their statistics, and the version statistics against the document length table (TECHNICAL.md §8.1b).
+10. **Check tool — implemented.** `glass.Check` / `cmd/xapian-check` is the equivalent of native `xapian-check`: block-by-block B-tree invariants for all six tables plus cross-checks between postlist and termlist, positions and termlists, value streams and their statistics, and the version statistics against the document length table.
    over a remote for the `net/rpc` transport.
 
 ### Beyond Xapian (extensions, not in the original)
@@ -366,7 +365,7 @@ differential tests against libxapian in this repository (see *Parity evidence*).
 
 ## Upgrade notes (2026-12: QueryParser now follows libxapian's grammar exactly)
 
-If your code relied on the previous hand-written parser, these behaviour changes are deliberate (libxapian 2.2.1 is the reference; see TECHNICAL.md §8.0):
+If your code relied on the previous hand-written parser, these behaviour changes are deliberate (libxapian 2.2.1 is the reference):
 
 - `FILTER`, `AND MAYBE` and `PHRASE` are not keywords (libxapian has none of them) and are treated as ordinary words; the positional operators are `NEAR` and `ADJ`.
 - `NOT x` requires `FLAG_BOOLEAN|FLAG_PURE_NOT` and yields `(0 * <alldocuments>) AND_NOT x`; with only `FLAG_PURE_NOT`, `NOT` is a word; a missing operand gives `Syntax: <expression> NOT <expression>`.

@@ -1,5 +1,5 @@
 // Copyright (C) The Xapian developers (original C++ code).
-// Copyright (C) 2026 xiao (Go port).
+// Copyright (C) 2026 unphp (Go port).
 //
 // Ported from xapian-core 2.2.1: api/enquire.cc, matcher/, weight/weightinternal.cc, bm25weight.cc, expand/expandweight.cc.
 // BM25 evaluator and matcher

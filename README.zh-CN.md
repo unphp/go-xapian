@@ -8,7 +8,6 @@
 - **依赖**：仅 Go 标准库，零第三方包、零 C 工具链
 - **许可证**：**GPL-3.0-or-later**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。本模块不含 cgo、不链接 libxapian，但它是 libxapian 2.2.1（GPL）算法的**逐行 Go 移植**，属于演绎作品，因此整体沿用 GPL；详见下文「许可」一节。
 
-**技术维护文档：** [docs/TECHNICAL.md](docs/TECHNICAL.md) —— 分层、glass 磁盘格式与 B-tree、读写路径、BM25 与查询求值、复制、验证方法，以及对常见 Xapian 说法逐条核对。
 
 ## 与原版的关系
 
@@ -24,7 +23,7 @@
 
 ## 等价性验证证据
 
-> 2026-12 的全面审计（发现的 32 个缺陷及修复、678 条官方 QueryParser 向量、963 条查询与 libxapian 的端到端差分、`-race`、性能前后对比）见 [docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md)。
+> 2026-12 的全面审计发现并修复了 35 个缺陷（glass 三级 B-tree 丢写、阻塞的写锁、缓冲双重释放、协议 OOM 等）；下列数字均为修复后复测。
 
 1. **词干提取**：以 libxapian 2.2.1 `Stem("english")`（Snowball 算法）为基准，对 59,258 个英文单词做差分测试——`englishStemmer` **0 不一致**。仓库内嵌 167 条从真实 Xapian 提取的黄金向量回归测试（`stemmer_test.go`），覆盖 Porter2 全部规则族（例外词、step 0–5、区域前缀、dying/flying 类 y-ing 特例、-logy 处理、短音节边界等）。
 2. **API/语义兼容**：原版模块的完整测试套件 `xapian_test.go`（索引、检索、BM25 排名、删改、只读保护、并发、TermGenerator、前缀查询、值槽排序……）**原样复制**后全部通过。
@@ -47,7 +46,7 @@
 - **词干器**：语言名改为大小写敏感（与 Xapian 一致），去掉 `en-gb`/`en-us`/`english-us` 别名。
 - **ESet**：候选词改为遍历 RSet 文档的词项表（基段 `docterms`），不再全词项扫描；`prob` 与 `bo1` 权重均与 libxapian 一致。
 
-**QueryParser 已改为 libxapian 2.2.1 解析器（lemon 生成的 LALR 表 + 词法器）的逐行移植**：用 libxapian 自带测试套件 `tests/api_queryparser.cc` 提取的 **665 条官方向量**（查询串 → 期望 AST 描述/错误）逐条回归，**665/665 一致**，覆盖布尔算子与优先级、love/hate、NEAR/ADJ 及 `/N`、短语、字段前缀、FLAG_PURE_NOT、STEM_ALL/STEM_ALL_Z、模糊 `~N`、FLAG_BOOLEAN_ANY_CASE、CJK n-gram，以及原生的容错行为（未闭合括号/引号自动补齐；语法错误时去掉布尔功能重解析，因此 `a NEAR b c` 退化为词列表、`-foo` 单独出现等于 `foo`）。此前手写的递归下降解析器在十余类输入上与原生不一致（见 TECHNICAL.md §8.0）。
+**QueryParser 已改为 libxapian 2.2.1 解析器（lemon 生成的 LALR 表 + 词法器）的逐行移植**：用 libxapian 自带测试套件 `tests/api_queryparser.cc` 提取的 **665 条官方向量**（查询串 → 期望 AST 描述/错误）逐条回归，**665/665 一致**，覆盖布尔算子与优先级、love/hate、NEAR/ADJ 及 `/N`、短语、字段前缀、FLAG_PURE_NOT、STEM_ALL/STEM_ALL_Z、模糊 `~N`、FLAG_BOOLEAN_ANY_CASE、CJK n-gram，以及原生的容错行为（未闭合括号/引号自动补齐；语法错误时去掉布尔功能重解析，因此 `a NEAR b c` 退化为词列表、`-foo` 单独出现等于 `foo`）。此前手写的递归下降解析器在十余类输入上与原生不一致（丢字段前缀、前导通配匹配全库、NEAR 操作数被词干化等）。
 
 已核验数量：词干差异测试 59,258 词（0 不一致）；QueryParser 官方向量 665/665；`sortable_serialise` 52,529 个值（0 不一致）；拼写 5,000 词/1,000 查询（0 不一致）；105 个查询解析/检索用例对照 libxapian（仅计数标签文本不同，命中集合与权重一致）；另有 `tokenizer_test.go` 的分词用例。
 
@@ -81,7 +80,7 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 | 读取 2,000 文档+值 × 200 | 630 ms | 160 ms |
 | `OR` 查询取前 20 × 50 | 18.3 ms | 5.4 ms |
 
-（2026-12 复测：同一台机器、同一 50k 文档库，串行低优先级运行；上一版数字见 git 历史/TECHNICAL.md。）
+（2026-12 复测：同一台机器、同一 50k 文档库，串行低优先级运行；上一版数字见 git 历史。）
 
 提交路径现在按 libxapian 的方式增量合并：只重写包含变更文档的 chunk（前后 chunk 的字节保持不动），首个 chunk 的 termfreq/collectionfreq 原地更新，chunk 按 libxapian 的 2000 字节条目数据规则切分，纯追加走 `raw_append` 捷径（旧 chunk 字节原样复制、不逐条解码）。倒排列表不再整体读入：条目从旧 chunk 流式写入新 chunk，每文档的词项/位置合并复用临时缓冲，写入器只保留一个小而有界的块缓存（48 块，被淘汰的块按需从文件重读）而不再把整张表放进内存，deflate 编码器放在跨 GC 保留的空闲链表中。
 
@@ -131,7 +130,7 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 7. **远程协议。** 服务端忽略非默认 `docid_order`、折叠、阈值、match spy、`KeyMaker` 排序器、元数据、`reconstruct_text` 及非默认 BM25 k2/k3；`net/rpc` 传输只读且为私有协议。通配/同义词权重：Go 服务端返回与 Xapian 本地检索一致的值，而 Xapian 自带服务端对通配查询返回减半的权重。
 8. **复制（主从）——已实现。** libxapian 的复制协议（版本 1.0）与变更集格式（版本 4）已以纯 Go 实现。可写 glass 库在设置 `SetMaxChangesets`（对应 Xapian 的 `XAPIAN_MAX_CHANGESETS`）后保留变更集；`glass.ServeReplication`/`xapian-replicate-server` 命令对外提供复制服务（先全量拷贝，再增量变更集，副本落后过多或属于其他库时回退到全量拷贝）；`glass.Replica` 是客户端，像 `Xapian::DatabaseReplica` 一样维护两个槽位（`replica_0`/`replica_1`）和 `XAPIANDB` stub 文件。已对 libxapian 2.2.1 工具做双向验证：原生 `xapian-replicate` 从 Go 主库同步（全量拷贝与增量变更集）并能打开结果；Go 客户端从原生 `xapian-replicate-server` 主库同步并应用原生变更集。`xapian-replicate` 守护进程已实现，选项与输出格式和原生工具一致（`-i` 间隔循环、`-r` reader-close-time、`-t` 超时、`-o` one-shot、`-f` force-copy、`-q`/`-v`、`-m` 主库名）：verbose 输出与原生工具逐字节相同；按间隔轮询的守护进程无需干预即可追上主库修订。客户端状态机与 libxapian 一致：新建副本目录会得到一个空 live 库和 stub；变更集在 live 槽位原地应用（同一会话内重复应用之间按 reader-close time 等待）；尚未达到 DB_FOOTER 所要求修订的拷贝，其后续变更集先应用到离线槽位直至可切换；收到的库与 DB_HEADER 的 UUID 不一致时置 need-copy-next；协议和连接错误由守护进程重试，等价于 `Xapian::NetworkError`。`ReplicationInfo` 主从两侧均已完整实现（changeset_count、fullcopy_count、changed）：客户端由 `Replica.Replicate` 返回，服务端由 `ServeReplicationWithInfo`（`DatabaseMaster` 侧）返回；与原生构建做差分运行，在全量拷贝、增量变更集、无操作、回退拷贝和 UUID 变化等场景下计数完全一致。`glass.Replicator` 是库形式。单文件数据库不能作为复制主库或副本：libxapian 的复制协议按表文件发送，且原生同样把单文件库视为只读。
 9. **其他后端。** 无 in-memory、honey 后端；`net/rpc` 传输下无远程可写数据库。
-10. **校验工具——已实现。** `glass.Check` / `cmd/xapian-check` 等价于原生 `xapian-check`：逐块校验六张表的 B-tree 不变量，并做 postlist↔termlist、position↔termlist、值流↔统计、版本统计↔文档长度表的交叉检查（见 TECHNICAL.md §8.1b）。
+10. **校验工具——已实现。** `glass.Check` / `cmd/xapian-check` 等价于原生 `xapian-check`：逐块校验六张表的 B-tree 不变量，并做 postlist↔termlist、position↔termlist、值流↔统计、版本统计↔文档长度表的交叉检查。
 
 ### 超出 Xapian 的扩展（原版没有）
 
@@ -141,7 +140,7 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 
 ## 升级说明（2026-12：QueryParser 改为 libxapian 原生语法）
 
-如果您的代码基于旧版手写解析器，以下是**有意的**行为变化（均以 libxapian 2.2.1 为准，TECHNICAL.md §8.0）：
+如果您的代码基于旧版手写解析器，以下是**有意的**行为变化（均以 libxapian 2.2.1 为准）：
 
 - `FILTER`、`AND MAYBE`、`PHRASE` 不再是关键字（libxapian 没有），它们是普通词；位置算子是 `NEAR`、`ADJ`。
 - `NOT x` 需要 `FLAG_BOOLEAN|FLAG_PURE_NOT`，得到 `(0 * <alldocuments>) AND_NOT x`；只有 `FLAG_PURE_NOT` 时 `NOT` 是普通词；缺操作数时报 `Syntax: <expression> NOT <expression>`。

@@ -13,7 +13,7 @@
 //	xapian-replicate-server -db /path/to/parent            # stdio, one client
 //	xapian-replicate-server -parent /path/to/parent -tcp :12345
 // Copyright (C) The Xapian developers (original C++ code).
-// Copyright (C) 2026 xiao (Go port).
+// Copyright (C) 2026 unphp (Go port).
 //
 // Ported from xapian-core 2.2.1: bin/xapian-replicate-server.cc.
 //

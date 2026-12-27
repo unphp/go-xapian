@@ -1,5 +1,5 @@
 // Copyright (C) The Xapian developers (original C++ code).
-// Copyright (C) 2026 xiao (Go port).
+// Copyright (C) 2026 unphp (Go port).
 //
 // Ported from xapian-core 2.2.1: backends/glass/glass_table.cc, glass_cursor.cc, glass_btreebase.cc.
 // B-tree reading: block layout, cursors, truncated keys

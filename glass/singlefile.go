@@ -1,5 +1,5 @@
 // Copyright (C) The Xapian developers (original C++ code).
-// Copyright (C) 2026 xiao (Go port).
+// Copyright (C) 2026 unphp (Go port).
 //
 // Ported from xapian-core 2.2.1: backends/glass/glass_database.cc (single-file), glass_version.cc.
 // single-file glass databases

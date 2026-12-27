@@ -1,5 +1,5 @@
 go-xapian — pure-Go Xapian-compatible search engine
-Copyright (C) 2026 xiao and the go-xapian contributors.
+Copyright (C) 2026 unphp and the go-xapian contributors.
 
 Licensed under the GNU General Public License, version 3 or later
 (SPDX: GPL-3.0-or-later).  See LICENSE for the full text.  If you use

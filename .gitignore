@@ -6,3 +6,6 @@
 *.db/
 *.glass/
 /gx.meta
+
+# internal working documents (plans, audit notes, agent guide) — not published
+docs/
