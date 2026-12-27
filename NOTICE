@@ -22,7 +22,8 @@ copyrights remain with their authors.
     the weighting machinery (weight/weightinternal, bm25weight,
     boolweight), the matcher (matcher/ postlist tree, query optimiser,
     local sub-match, postlist tree, matcher loop, ProtoMSet, MSetCmp,
-    EstimateOp, the positional and value postlists), the query compilation
+    EstimateOp, the positional and value postlists, collapser.cc,
+    spymaster.h, contiguousalldocspostlist.cc), the query compilation
     half of api/queryinternal.cc, common/bitstream.cc and
     api/roundestimate.h.  Files carrying this code have a header that
     names the original source file.

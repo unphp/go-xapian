@@ -4,7 +4,10 @@
 // weight/weightinternal.cc, bm25weight.cc); the BM25 formulas are ported from
 // weight/bm25weight.cc and weight/weightinternal.cc.  The evaluator below is
 // an original set-based implementation and is NOT a port of the matcher/
-// PostList tree; see docs/PLAN-2026-12-T12.md for the port.
+// PostList tree (that port is the matcher package, used for every glass
+// database).  It remains the matcher of this package's own on-disk format
+// (storage.go), which has no libxapian counterpart, and is selected for
+// glass databases only with XAPIAN_LEGACY_EVALUATOR=1.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian
