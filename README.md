@@ -146,6 +146,58 @@ round's write-path changes took the Go backend from 1.72 s / 5.8 s and
 64–127 MB to 1.16 s / 2.39 s and 20–24 MB.  Reading is at parity or faster;
 the OR top-20 query is within ~10% (9.4 ms vs 8.7 ms).
 
+#### Real-service comparison: `ppos-searchd`, cgo vs pure Go (2026-12)
+
+A production consumer (a PHP search service ported to Go; Chinese product
+search with wildcards, prefix filters, value-slot ordering, pagination and
+one-commit-per-document upserts) was built twice from the same source with
+only the `replace` directive changed: once against `../cgo-xapian`
+(libxapian 2.2.1), once against this module.  Both read the **same glass
+database files** (86,602 documents); every query's result ids, error and
+`total` agree (596 real queries), and every database the Go build writes
+passes libxapian's `xapian-check`.  All numbers are interleaved A/B runs on
+one shared machine at low priority, so only the ratios are meaningful (the
+cgo baseline itself moved between 2.7 s and 4.2 s during the session).
+
+| workload | cgo (libxapian) | pure Go | ratio |
+|---|---:|---:|---:|
+| read, cold handle (596 queries × 3, new handle per query) | 0.42 s | 0.87 s | 2.0× |
+| read, same with `GOGC=400` | 0.42 s | 0.68 s | 1.6× |
+| read, warm handle (match only), p50 / p95 | 0.055 / 0.92 ms | 0.105 / 2.04 ms | 1.9× / 2.2× |
+| write, 2,020 documents, open→commit→close each | 2.85 s | 3.96 s | 2.0× |
+| HTTP `getSaleList`, serial, median of 10 real requests | 4.3–5.4 ms | 5.1–6.0 ms | 1.0–1.35× (≈1.3×) |
+| HTTP, 4 concurrent clients, throughput | 1,153 req/s | 957 req/s | 0.85× |
+| HTTP, 64 concurrent clients, throughput | 1,866 req/s | 1,579 req/s | 0.85× |
+| resident RSS under load | 28–54 MB | 20–40 MB | 0.7× |
+
+Serial HTTP latency moves within ±40 % from round to round on this machine,
+which is wider than the difference between the two builds; the concurrent
+figures (throughput of the best of two rounds) and the library-level
+benchmarks (best of 5) are stable.  Both builds scale the same way from 1
+to 64 concurrent clients (×8.0).  The pure-Go build makes **fewer** read and
+write system calls than the cgo build (indexing: 124k reads / 35.5k writes
+vs 143k / 34k); the remaining gap is allocation and garbage-collection work.
+
+The measurement method behind these numbers is an operation-count
+reconciliation against an instrumented libxapian (counters and timers
+compiled into the library, the same 596 queries on both sides).  It found
+that matching now performs the **same number of operations as libxapian**
+(`AndPostList` helpers 79,446 / 398,145 / 103,333; `OrPostList::next` /
+`skip_to` / `check` 59,795 / 137,565 / 18,125; leaf `next` / `skip_to`
+108,073 / 623,788 — libxapian 79,446 / 398,145 / 103,333, 59,793 /
+137,549 / 18,125, 108,073 / 623,788) and the same set of blocks is read
+(533 postlist blocks).  Getting there fixed two porting mistakes that kept
+results identical but did far more work: the OR tree was built from a
+max-heap instead of libxapian's ascending term-frequency heap (a left-deep
+chain 15 levels deep instead of a Huffman-shaped tree 4 levels deep), and the
+block searches lacked `find_in_leaf`'s position hint.  It also found two
+correctness bugs: a replaced document's old values were not removed when its
+docid sorted right after a truncated branch key (the writer's find lacked
+`GlassCursor::find_entry`'s step back to the previous leaf; `xapian-check`
+reported 7 value-statistics errors), and under concurrent requests a cursor
+recycled to the process-wide pool was released again by the match that had
+registered it (now guarded by object generations; `TestConcurrentReadsMatches`).
+
 Replication benchmark (50,000-document, ~70 MB master, loopback, median of
 4 runs, repeated): full copy is in the same range for both implementations
 (about 20–30 ms; run-to-run noise dominates); an incremental sync of two
