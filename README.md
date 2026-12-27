@@ -210,9 +210,22 @@ reader/writer gaps, all fixed: a match-time read error from a newer revision
 is returned as `DatabaseModifiedError` (reopen and retry, as with libxapian)
 instead of panicking; the stale-block check precedes the freelist check, so a
 block freed by a newer revision is stale rather than corrupt; and the object
-pool generations used by `EndMatch` are atomic.  A full replay of the 596 real
-queries through the two services (responses compared except the timing field)
-gave 0 mismatches — cgo 1.86 s, pure Go 2.25 s (1.21×).
+pool generations used by `EndMatch` are atomic.  Further soak stress found
+three more: a branch-block cache was filled before the read succeeded, so a
+failed stale read could leave a newer revision's block cached and a later
+lookup parsed another block's contents as a branch; several database
+statistics getters (`get_freqs`, `get_doclength`, `get_value_*`, ...)
+swallowed read errors and returned zeros instead of `DatabaseModifiedError`;
+and the free list published a freed block to the allocator within the same
+revision (libxapian makes blocks freed in a revision available only after
+the next commit).  All are fixed, with block-level validation as in
+libxapian's `block_to_cursor`.  A reader that a writer overtakes by two
+revisions can see a reclaimed block — libxapian itself throws
+`DatabaseCorruptError: Expected block X to be level 1, not 0` when readers
+are delayed (verified with `native_soak.cc`), so the soak test commits in
+batches.  A full replay of the 596 real queries through the two services
+(responses compared except the timing field) gave 0 mismatches — cgo
+1.86 s, pure Go 2.25 s (1.21×).
 
 Replication benchmark (50,000-document, ~70 MB master, loopback, median of
 4 runs, repeated): full copy is in the same range for both implementations
