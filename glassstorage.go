@@ -456,8 +456,19 @@ func (gs *glassStorage) Positions(docID uint32, term string) ([]uint32, error) {
 // doclenList is GlassPostListTable::doclen_pl: the cached postlist of the
 // document length table, moved with jump_to for each lookup
 // (GlassPostListTable::get_doclength).
-func (gs *glassStorage) doclenList() (*glass.PostList, error) {
+func (gs *glassStorage) doclenList() (pl *glass.PostList, err error) {
 	if gs.doclenPl == nil {
+		// GlassPostList's constructor throws (here: a block of a newer
+		// revision than the snapshot is DatabaseModifiedError).
+		defer func() {
+			if r := recover(); r != nil {
+				if e, ok := r.(error); ok {
+					pl, err = nil, glassReadError(e)
+				} else {
+					pl, err = nil, newError("DatabaseError", "%v", r)
+				}
+			}
+		}()
 		gs.doclenPl = glass.OpenPostList(gs.tables[glass.Postlist], gs.tables[glass.Position], "")
 	}
 	return gs.doclenPl, nil
@@ -505,10 +516,11 @@ func (gs *glassStorage) GetDoc(docID uint32) (*docRecord, error) {
 	if found {
 		rec.Data = string(tag)
 	}
-	if gs.valueManager == nil {
-		gs.valueManager = glass.NewValueManager(gs.tables[glass.Postlist], gs.tables[glass.Termlist])
+	vm, err := gs.valueManagerOnce()
+	if err != nil {
+		return nil, err
 	}
-	values, err := gs.valueManager.GetAllValues(docID)
+	values, err := vm.GetAllValues(docID)
 	if err != nil {
 		return nil, glassReadError(err)
 	}
@@ -517,6 +529,76 @@ func (gs *glassStorage) GetDoc(docID uint32) (*docRecord, error) {
 	}
 	gs.docCache[docID] = rec
 	return rec, nil
+}
+
+// OpenDocument is GlassDatabase::open_document(did, lazy = true): nothing
+// is read; the storage itself is the document's fetcher.
+func (gs *glassStorage) OpenDocument(docID uint32) (docSource, error) {
+	if docID == 0 {
+		return nil, newError("InvalidArgumentError", "document id 0 is invalid")
+	}
+	// A document that does not exist is DocNotFoundError here (this
+	// package's API reports it at open rather than at the first fetch).
+	if _, exists, err := gs.getDoclength(docID); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, newError("DocNotFoundError", "Document id %d not found", docID)
+	}
+	return glassDocSource{gs: gs}, nil
+}
+
+// glassDocSource is GlassDocument's view of the database.
+type glassDocSource struct{ gs *glassStorage }
+
+// FetchValue is GlassDocument::fetch_value.
+func (s glassDocSource) FetchValue(did uint32, slot ValueSlot) (string, error) {
+	vm, err := s.gs.valueManagerOnce()
+	if err != nil {
+		return "", err
+	}
+	v, err := vm.GetValue(did, uint32(slot))
+	if err != nil {
+		return "", glassReadError(err)
+	}
+	return v, nil
+}
+
+// FetchAllValues is GlassDocument::fetch_all_values.
+func (s glassDocSource) FetchAllValues(did uint32) (map[ValueSlot]string, error) {
+	vm, err := s.gs.valueManagerOnce()
+	if err != nil {
+		return nil, err
+	}
+	vals, err := vm.GetAllValues(did)
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	out := make(map[ValueSlot]string, len(vals))
+	for slot, v := range vals {
+		out[ValueSlot(slot)] = v
+	}
+	return out, nil
+}
+
+// FetchData is GlassDocument::fetch_data (get_document_data).
+func (s glassDocSource) FetchData(did uint32) (string, error) {
+	tag, found, err := s.gs.tables[glass.Docdata].Get(glass.DocDataKey(did))
+	if err != nil {
+		return "", glassReadError(err)
+	}
+	if !found {
+		return "", nil
+	}
+	return string(tag), nil
+}
+
+// valueManagerOnce is GlassDatabase::get_value_manager: the value manager
+// is created on first use (open() drops it with the other caches).
+func (gs *glassStorage) valueManagerOnce() (*glass.ValueManager, error) {
+	if gs.valueManager == nil {
+		gs.valueManager = glass.NewValueManager(gs.tables[glass.Postlist], gs.tables[glass.Termlist])
+	}
+	return gs.valueManager, nil
 }
 
 // loadDocLens reads the whole document length list once per open snapshot
@@ -813,8 +895,12 @@ func (gs *glassStorage) resetCaches() {
 	gs.docLensTable = nil
 	gs.docLensLoaded = false
 	gs.docLensErr = nil
-	// The value manager keeps cursors on the old tables.
+	// The value manager and the doclen list keep cursors on the old tables.
 	gs.valueManager = nil
+	if gs.doclenPl != nil {
+		gs.doclenPl.Release()
+		gs.doclenPl = nil
+	}
 }
 
 // Reopen reloads the database if the version file changed on disk.  A
@@ -963,6 +1049,41 @@ func (l *lockedGlassStorage) Positions(docID uint32, term string) ([]uint32, err
 	defer l.runlock()
 	return l.glassStorage.Positions(docID, term)
 }
+
+// OpenDocument is lockedGlassStorage's open_document: every fetch takes the
+// read lock for its duration.
+func (l *lockedGlassStorage) OpenDocument(docID uint32) (docSource, error) {
+	l.rlock()
+	defer l.runlock()
+	if _, err := l.glassStorage.OpenDocument(docID); err != nil {
+		return nil, err
+	}
+	return lockedDocSource{l: l}, nil
+}
+
+type lockedDocSource struct{ l *lockedGlassStorage }
+
+func (s lockedDocSource) FetchValue(did uint32, slot ValueSlot) (string, error) {
+	s.l.rlock()
+	defer s.l.runlock()
+	return s.l.docSource().FetchValue(did, slot)
+}
+
+func (s lockedDocSource) FetchAllValues(did uint32) (map[ValueSlot]string, error) {
+	s.l.rlock()
+	defer s.l.runlock()
+	return s.l.docSource().FetchAllValues(did)
+}
+
+func (s lockedDocSource) FetchData(did uint32) (string, error) {
+	s.l.rlock()
+	defer s.l.runlock()
+	return s.l.docSource().FetchData(did)
+}
+
+// docSource returns the wrapped storage's fetcher.
+func (l *lockedGlassStorage) docSource() docSource { return glassDocSource{gs: l.glassStorage} }
+
 func (l *lockedGlassStorage) GetDoc(docID uint32) (*docRecord, error) {
 	l.rlock()
 	defer l.runlock()

@@ -161,6 +161,10 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostL
 		allDocs:   term == "",
 		cursor:    cursor,
 	}
+	if postlist.matchPls != nil {
+		// Owned by the match in progress (see BeginMatch).
+		postlist.matchPls = append(postlist.matchPls, pl)
+	}
 	pl.init()
 	return pl
 }
@@ -417,6 +421,16 @@ func (pl *PostList) Next(wMin float64) error {
 			pl.haveStarted = true
 		}
 	})
+}
+
+// Release is ~GlassPostList: the list's cursor gives its leaf buffer back
+// to the table's pool.  The list must not be used afterwards.
+func (pl *PostList) Release() {
+	if pl.cursor != nil {
+		pl.cursor.release()
+		pl.cursor = nil
+	}
+	pl.isAtEnd = true
 }
 
 // Err reports the first read error of the list (nil otherwise).

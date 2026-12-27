@@ -420,14 +420,7 @@ func (db *Database) GetDocument(docID uint) (*Document, error) {
 	if docID == 0 {
 		return nil, newError("InvalidArgumentError", "document id 0 is invalid")
 	}
-	rec, err := db.st.GetDoc(uint32(docID))
-	if err != nil {
-		return nil, err
-	}
-	if rec == nil {
-		return nil, newError("DocNotFoundError", "Document id %d not found", docID)
-	}
-	return docFromRecord(rec), nil
+	return db.openDocument(uint32(docID))
 }
 
 // Commit flushes buffered changes of a writable database to disk.

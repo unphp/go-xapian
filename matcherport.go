@@ -475,6 +475,14 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 			return e.keyMaker.Key(doc)
 		}
 	}
+	for _, sh := range shards {
+		if g, ok := sh.(*glassShard); ok {
+			// The match's postlists own leaf buffers; they are released
+			// when the match ends.
+			g.postlist.BeginMatch()
+			defer g.postlist.EndMatch()
+		}
+	}
 	res, err := matcher.GetLocalMSet(uint32(first), uint32(maxItems), wt,
 		shards, queries, qlen, nil,
 		uint32(checkAtLeast), collapseKey, collapseMax, e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, spies, mdecider, sorter, e.timeLimit)

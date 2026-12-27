@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"sync"
 )
 
 // ErrDatabaseModified is returned when a read-only handle needs a block that
@@ -56,7 +58,10 @@ type Table struct {
 	fake       bool
 	revision   uint32
 	blockCache map[uint32][]byte
-	name       string
+	// matchPls lists the posting lists opened since BeginMatch (nil when no
+	// match is in progress); EndMatch releases them.
+	matchPls []*PostList
+	name     string
 	// noClose marks a table that shares the database file with the other
 	// tables of a single-file database; Close must leave it open.
 	noClose bool
@@ -309,6 +314,12 @@ type cursorLevel struct {
 	c int
 }
 
+// leafPool recycles cursors' leaf block buffers across every table and
+// handle of the process (the native code hands them back to malloc's free
+// lists): a list released at the end of a match returns its buffer at once,
+// a cursor that becomes garbage does so from its finalizer.
+var leafPool sync.Pool
+
 // cblock is Glass::Cursor's ref-counted block buffer.
 type cblock struct {
 	data []byte
@@ -340,7 +351,11 @@ func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
 		if b != nil {
 			b.refs--
 		}
-		b = &cblock{data: make([]byte, c.t.blockSize), refs: 1}
+		b = c.t.newCblock(k)
+		if len(c.bufs) == 0 {
+			// The buffer goes back to the pool when the cursor is garbage.
+			runtime.SetFinalizer(c, (*Cursor).release)
+		}
 		c.bufs[k] = b
 	}
 	if err := c.t.readBlockInto(n, b.data); err != nil {
@@ -359,7 +374,54 @@ func (c *Cursor) Clone() *Cursor {
 			b.refs++
 		}
 	}
+	if len(d.bufs) != 0 {
+		runtime.SetFinalizer(d, (*Cursor).release)
+	}
 	return d
+}
+
+// newCblock takes a leaf buffer from the pool (Cursor::init's "new
+// char[block_size + 8]", served from malloc's free lists in libxapian).
+func (t *Table) newCblock(k int) *cblock {
+	if k == 0 {
+		if b, ok := leafPool.Get().(*cblock); ok && cap(b.data) >= t.blockSize {
+			b.refs = 1
+			return b
+		}
+	}
+	return &cblock{data: make([]byte, t.blockSize), refs: 1}
+}
+
+// release returns the cursor's leaf buffer to the pool once no cursor
+// shares it (~Cursor's delete[] data).
+func (c *Cursor) release() {
+	runtime.SetFinalizer(c, nil)
+	if len(c.bufs) == 0 {
+		return
+	}
+	b := c.bufs[0]
+	c.bufs = nil
+	if b == nil {
+		return
+	}
+	b.refs--
+	if b.refs == 0 {
+		leafPool.Put(b)
+	}
+}
+
+// BeginMatch marks the start of a match: every posting list opened on the
+// table until EndMatch belongs to the match's PostList tree.
+func (t *Table) BeginMatch() { t.matchPls = []*PostList{} }
+
+// EndMatch is ~PostListTree: releases every posting list opened since
+// BeginMatch, returning their leaf buffers to the pool at once (the C++
+// destructors run here; Go's would wait for the next collection).
+func (t *Table) EndMatch() {
+	for _, pl := range t.matchPls {
+		pl.Release()
+	}
+	t.matchPls = nil
 }
 
 // Rewind positions before the first entry; use Next to visit entries in key order.

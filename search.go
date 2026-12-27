@@ -243,8 +243,8 @@ func (m *MSet) Item(i int) (Result, error) {
 	return m.hits[i], nil
 }
 
-// Document returns a full independent copy of the document behind result i,
-// including its data blob and value slots.
+// Document returns the document behind result i (Xapian::MSet::get_hit): its
+// data blob and value slots are read from the database when asked for.
 func (m *MSet) Document(i int) (*Document, error) {
 	if m == nil || m.closed {
 		return nil, ErrClosed
@@ -252,14 +252,7 @@ func (m *MSet) Document(i int) (*Document, error) {
 	if i < 0 || i >= len(m.hits) {
 		return nil, ErrIndexOutOfRange
 	}
-	rec, err := m.db.st.GetDoc(uint32(m.hits[i].DocID))
-	if err != nil {
-		return nil, err
-	}
-	if rec == nil {
-		return nil, newError("DocNotFoundError", "Document id %d not found", m.hits[i].DocID)
-	}
-	return docFromRecord(rec), nil
+	return m.db.openDocument(uint32(m.hits[i].DocID))
 }
 
 // slotValues returns one value slot for every hit ("" when absent), reading

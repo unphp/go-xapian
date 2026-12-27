@@ -24,6 +24,43 @@ type Document struct {
 	terms  map[string]*docTerm
 	values map[ValueSlot]string
 	closed bool
+	// src is the database of a document opened from one (GlassDocument):
+	// data and values are fetched from it on first use.
+	src          docSource
+	dataFetched  bool
+	valuesLoaded bool
+}
+
+// docFromSource is new GlassDocument(db, did, value_manager, docdata_table):
+// nothing is read until asked for.
+func docFromSource(did uint32, src docSource) *Document {
+	return &Document{docID: did, terms: make(map[string]*docTerm), values: make(map[ValueSlot]string), src: src}
+}
+
+// fetchData is Document::Internal::get_data's one-time fetch.
+func (d *Document) fetchData() error {
+	if d.src != nil && !d.dataFetched {
+		var err error
+		d.data, err = d.src.FetchData(d.docID)
+		if err != nil {
+			return err
+		}
+		d.dataFetched = true
+	}
+	return nil
+}
+
+// fetchAllValues is Document::Internal::ensure_values_fetched.
+func (d *Document) fetchAllValues() error {
+	if d.src != nil && !d.valuesLoaded {
+		vals, err := d.src.FetchAllValues(d.docID)
+		if err != nil {
+			return err
+		}
+		d.values = vals
+		d.valuesLoaded = true
+	}
+	return nil
 }
 
 // docTerm accumulates the wdf and (optional) positional postings of one term
@@ -69,6 +106,9 @@ func (d *Document) SetData(data string) error {
 // Data returns the stored data blob (empty string when unset).
 func (d *Document) Data() (string, error) {
 	if err := d.checkOpen(); err != nil {
+		return "", err
+	}
+	if err := d.fetchData(); err != nil {
 		return "", err
 	}
 	return d.data, nil
@@ -141,6 +181,12 @@ func (d *Document) ValuesCount() uint32 {
 	if d == nil || d.closed {
 		return 0
 	}
+	if d.src != nil {
+		// values_count() ensures the values are fetched.
+		if err := d.fetchAllValues(); err != nil {
+			return 0
+		}
+	}
 	return uint32(len(d.values))
 }
 
@@ -150,11 +196,30 @@ func (d *Document) Value(slot ValueSlot) (string, error) {
 	if err := d.checkOpen(); err != nil {
 		return "", err
 	}
+	if d.src != nil && !d.valuesLoaded {
+		if v, ok := d.values[slot]; ok {
+			return v, nil
+		}
+		// get_value(slot): fetch_value(slot) reads that one slot.
+		v, err := d.src.FetchValue(d.docID, slot)
+		if err != nil {
+			return "", err
+		}
+		if v != "" {
+			d.values[slot] = v
+		}
+		return v, nil
+	}
 	return d.values[slot], nil
 }
 
 // snapshot converts a Document into the storage layer's record and term list.
 func (d *Document) snapshot() (*docRecord, []termPosting) {
+	if d.src != nil {
+		// A document from a database that is being re-added: materialise it.
+		_ = d.fetchData()
+		_ = d.fetchAllValues()
+	}
 	values := make(map[ValueSlot]string, len(d.values))
 	for k, v := range d.values {
 		values[k] = v
