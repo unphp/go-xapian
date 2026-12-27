@@ -62,6 +62,10 @@ type Table struct {
 	// matchPls lists the posting lists opened since BeginMatch (nil when no
 	// match is in progress); EndMatch releases them.
 	matchPls []*PostList
+	// getCursor is the cursor of get_exact_entry lookups (Get), guarded by
+	// getMu.
+	getMu     sync.Mutex
+	getCursor *Cursor
 	// branchBlocks are the root and branch blocks (level >= 1) read so far,
 	// shared by every cursor through their ref counts (GlassTable's C[j]
 	// that block_to_cursor clones); their number is a small fraction of
@@ -337,11 +341,12 @@ type cursorLevel struct {
 	c int
 }
 
-// leafPool recycles cursors' leaf block buffers across every table and
-// handle of the process (the native code hands them back to malloc's free
-// lists): a list released at the end of a match returns its buffer at once,
-// a cursor that becomes garbage does so from its finalizer.
-var leafPool sync.Pool
+// blockPool is malloc's free list for cursor block buffers: a bounded
+// list of 8 KiB-equivalent blocks that the garbage collector never clears
+// (a sync.Pool is emptied at every collection, which this workload's
+// allocation rate made into a pool miss per new leaf).  Take and put are
+// non-blocking; a full or empty pool simply allocates or drops.
+var blockPool = make(chan *cblock, 512)
 
 // cblock is Glass::Cursor's ref-counted block buffer.
 type cblock struct {
@@ -423,7 +428,7 @@ func (c *Cursor) deref(k int) {
 	old.refs--
 	c.bufs[k] = nil
 	if old.refs == 0 && !old.shared {
-		leafPool.Put(old)
+		poolPut(old)
 	}
 }
 
@@ -443,15 +448,36 @@ func (c *Cursor) Clone() *Cursor {
 // newCblock takes a leaf buffer from the pool (Cursor::init's "new
 // char[block_size + 8]", served from malloc's free lists in libxapian).
 func (t *Table) newCblock() *cblock {
-	if b, ok := leafPool.Get().(*cblock); ok && cap(b.data) >= t.blockSize {
-		// A pooled buffer comes from a table of possibly another block
-		// size: use exactly this table's block of it.
-		b.data = b.data[:t.blockSize]
-		b.refs = 1
-		b.n, b.shared = 0, false
-		return b
+	for {
+		select {
+		case b := <-blockPool:
+			if cap(b.data) >= t.blockSize {
+				// A pooled buffer comes from a table of possibly another
+				// block size: use exactly this table's block of it.
+				b.data = b.data[:t.blockSize]
+				b.refs = 1
+				b.n, b.shared = 0, false
+				return b
+			}
+			// Too small for this table: drop it and try the next.
+		default:
+			if InstrOn {
+				InstrCount[InstrPoolMiss]++
+			}
+			return &cblock{data: make([]byte, t.blockSize), refs: 1}
+		}
 	}
-	return &cblock{data: make([]byte, t.blockSize), refs: 1}
+}
+
+// poolPut returns an unreferenced buffer to the free list.
+func poolPut(b *cblock) {
+	if InstrOn {
+		InstrCount[InstrPoolGet]++
+	}
+	select {
+	case blockPool <- b:
+	default:
+	}
 }
 
 // release returns the cursor's leaf buffer to the pool once no cursor
@@ -920,7 +946,15 @@ func (c *Cursor) ToEnd() {
 
 // Get is a convenience for a one-off exact lookup.
 func (t *Table) Get(key []byte) ([]byte, bool, error) {
-	return t.Cursor().Get(key)
+	// GlassTable::get_exact_entry uses a cursor of its own; keep one per
+	// table instead of taking a block buffer from the pool for every lookup
+	// (the lookups of a query are serialized by the storage's read lock).
+	t.getMu.Lock()
+	defer t.getMu.Unlock()
+	if t.getCursor == nil {
+		t.getCursor = t.Cursor()
+	}
+	return t.getCursor.Get(key)
 }
 
 // rawInflate decompresses a raw deflate stream (zlib windowBits = -15).
