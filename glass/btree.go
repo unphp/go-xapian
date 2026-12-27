@@ -61,11 +61,11 @@ type Table struct {
 	blockCache map[uint32][]byte
 	// matchPls lists the posting lists opened since BeginMatch (nil when no
 	// match is in progress); EndMatch releases them.
-	matchPls []*PostList
+	matchPls []plRef
 	// matchCursors lists every cursor created since BeginMatch; EndMatch
 	// gives their block buffers back (~PostListTree deletes the whole tree,
 	// including the lists the optimiser replaced on the way).
-	matchCursors []*Cursor
+	matchCursors []cursorRef
 	// getCursor is the cursor of get_exact_entry lookups (Get), guarded by
 	// getMu.
 	getMu     sync.Mutex
@@ -322,7 +322,23 @@ func (it branchItem) compare(key []byte, comp int) int {
 }
 
 // Cursor positions within a table.  It is not safe for concurrent use.
+// plRef is a posting list registered with a match together with its
+// generation (see cursorRef).
+type plRef struct {
+	pl  *PostList
+	gen uint32
+}
+
+// cursorRef is a cursor registered with a match together with its
+// generation: the generation changes when the cursor is recycled, after
+// which the object may belong to somebody else.
+type cursorRef struct {
+	c   *Cursor
+	gen uint32
+}
+
 type Cursor struct {
+	gen   uint32
 	t     *Table
 	stack []cursorLevel
 	// path is findGE's scratch for the descent (reused, never reallocated
@@ -369,7 +385,7 @@ type cblock struct {
 func (t *Table) Cursor() *Cursor {
 	c := newCursor(t)
 	if t.matchCursors != nil {
-		t.matchCursors = append(t.matchCursors, c)
+		t.matchCursors = append(t.matchCursors, cursorRef{c: c, gen: c.gen})
 	}
 	return c
 }
@@ -427,6 +443,7 @@ func newCursor(t *Table) *Cursor {
 }
 
 func cursorRecycle(c *Cursor) {
+	c.gen++
 	c.t = nil
 	c.stack = c.stack[:0]
 	c.path = c.path[:0]
@@ -522,7 +539,7 @@ func (c *Cursor) Clone() *Cursor {
 		}
 	}
 	if c.t.matchCursors != nil {
-		c.t.matchCursors = append(c.t.matchCursors, d)
+		c.t.matchCursors = append(c.t.matchCursors, cursorRef{c: d, gen: d.gen})
 	}
 	return d
 }
@@ -554,24 +571,29 @@ func (c *Cursor) release() {
 // BeginMatch marks the start of a match: every posting list opened on the
 // table until EndMatch belongs to the match's PostList tree.
 func (t *Table) BeginMatch() {
-	t.matchPls = []*PostList{}
-	t.matchCursors = []*Cursor{}
+	t.matchPls = []plRef{}
+	t.matchCursors = []cursorRef{}
 }
 
 // EndMatch is ~PostListTree: releases every posting list opened since
 // BeginMatch, returning their leaf buffers to the pool at once (the C++
 // destructors run here; Go's would wait for the next collection).
 func (t *Table) EndMatch() {
-	for _, pl := range t.matchPls {
-		pl.Release()
-	}
-	for _, pl := range t.matchPls {
-		pl.Release()
+	// Registrations made before an object was recycled to its pool are
+	// stale: the object may already be another match's (another
+	// goroutine's) live list or cursor, so only the current generation is
+	// released.
+	for _, ref := range t.matchPls {
+		if ref.pl.gen == ref.gen {
+			ref.pl.Release()
+		}
 	}
 	// release() is idempotent (bufs becomes nil), so the cursors behind the
 	// released lists are skipped at once here.
-	for _, c := range t.matchCursors {
-		c.release()
+	for _, ref := range t.matchCursors {
+		if ref.c.gen == ref.gen {
+			ref.c.release()
+		}
 	}
 	t.matchPls = nil
 	t.matchCursors = nil

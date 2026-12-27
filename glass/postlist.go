@@ -137,6 +137,9 @@ type PostList struct {
 	// sitting in postListPool.
 	owned  bool
 	pooled bool
+	// gen changes each time the list is recycled to the pool (a registration
+	// of it made before is stale).
+	gen uint32
 	// tagBuf is the storage behind tag (reused by TagAppend).
 	tagBuf []byte
 	pos    int
@@ -160,7 +163,9 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor, owned 
 	var pl *PostList
 	select {
 	case pl = <-postListPool:
-		*pl = PostList{tagBuf: pl.tagBuf[:0]}
+		// Keep the generation (recycle() bumped it): registrations of the
+		// previous incarnation are stale.
+		*pl = PostList{tagBuf: pl.tagBuf[:0], gen: pl.gen}
 	default:
 		pl = &PostList{}
 	}
@@ -172,7 +177,7 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor, owned 
 	pl.cursor = cursor
 	if owned && postlist.matchPls != nil {
 		// Owned by the match in progress (see BeginMatch).
-		postlist.matchPls = append(postlist.matchPls, pl)
+		postlist.matchPls = append(postlist.matchPls, plRef{pl: pl, gen: pl.gen})
 		pl.owned = true
 	}
 	pl.init()
@@ -481,6 +486,7 @@ func (pl *PostList) recycle() {
 		return
 	}
 	pl.pooled = true
+	pl.gen++
 	pl.owned = false
 	pl.tag = nil
 	pl.tagBuf = pl.tagBuf[:0]
