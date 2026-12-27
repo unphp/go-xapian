@@ -253,6 +253,77 @@ func (gs *glassStorage) Postings(term string) ([]posting, error) {
 	return out, nil
 }
 
+// glassPostingIter adapts *glass.PostingCursor to postingIter.  The handle
+// lock is held from open until the last iterator of the group is Closed so
+// that Reopen/Close cannot swap the tables under the iteration.
+type glassPostingIter struct {
+	gs      *lockedGlassStorage
+	pc      *glass.PostingCursor
+	withPos bool
+	term    string
+	refs    *int // shared by the group; the last Close releases the lock
+}
+
+func (it *glassPostingIter) conv(e glass.PostlistEntry) posting {
+	p := posting{DocID: e.DocID, Wdf: e.Wdf}
+	if it.withPos {
+		p.Pos, _ = it.gs.glassStorage.Positions(e.DocID, it.term)
+	}
+	return p
+}
+
+func (it *glassPostingIter) Next() (posting, bool, error) {
+	e, ok, err := it.pc.Next()
+	if err != nil || !ok {
+		return posting{}, false, err
+	}
+	return it.conv(e), true, nil
+}
+
+func (it *glassPostingIter) SkipTo(did uint32) (posting, bool, error) {
+	e, ok, err := it.pc.SkipTo(did)
+	if err != nil || !ok {
+		return posting{}, false, err
+	}
+	return it.conv(e), true, nil
+}
+
+func (it *glassPostingIter) Len() int { return it.pc.Len() }
+
+func (it *glassPostingIter) Close() {
+	if it.pc != nil {
+		it.pc.Close()
+		it.pc = nil
+		*it.refs--
+		if *it.refs == 0 {
+			it.gs.runlock()
+		}
+	}
+}
+
+// PostingsIterators implements postingsIteratorProvider: all cursors are
+// opened under a single read lock.
+func (l *lockedGlassStorage) PostingsIterators(terms []string, withPos bool) ([]postingIter, error) {
+	l.rlock()
+	refs := new(int)
+	out := make([]postingIter, len(terms))
+	for i, term := range terms {
+		pc, err := glass.OpenPostingCursor(l.tables[glass.Postlist], term)
+		if err != nil {
+			for _, x := range out {
+				if x != nil {
+					x.Close()
+				}
+			}
+			l.runlock()
+			return nil, err
+		}
+		*refs++
+		out[i] = &glassPostingIter{gs: l, pc: pc, withPos: withPos, term: term, refs: refs}
+	}
+	return out, nil
+}
+
 // PostingsNoPos returns the (docid, wdf) list of term without positions.
 func (gs *glassStorage) PostingsNoPos(term string) ([]posting, error) {
 	if pl, ok := gs.postingsCache[term]; ok {

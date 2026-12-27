@@ -153,14 +153,9 @@ func (g *glassWritableStorage) TermInfo(term string) (termInfo, bool) {
 	defer g.mu.RUnlock()
 	g.readMu.Lock()
 	defer g.readMu.Unlock()
-	pl, ok := g.postCache[term]
-	if !ok {
-		p, err := g.db.PostingList(term)
-		if err != nil {
-			return termInfo{}, false
-		}
-		g.postCache[term] = p
-		pl = p
+	pl, err := g.cachedPostingList(term)
+	if err != nil {
+		return termInfo{}, false
 	}
 	if pl.TermFreq == 0 {
 		return termInfo{}, false
@@ -185,13 +180,84 @@ func (g *glassWritableStorage) PostingsNoPos(term string) ([]posting, error) {
 	defer g.mu.RUnlock()
 	g.readMu.Lock()
 	defer g.readMu.Unlock()
-	pl, err := g.db.PostingList(term)
+	pl, err := g.cachedPostingList(term)
 	if err != nil {
-		return nil, mapGlassError(err)
+		return nil, err
 	}
 	out := make([]posting, len(pl.Entries))
 	for i, e := range pl.Entries {
 		out[i] = posting{DocID: e.DocID, Wdf: e.Wdf}
+	}
+	return out, nil
+}
+
+// cachedPostingList returns term's decoded posting list through postCache
+// (cleared on every commit/rollback), which TermInfo also uses.
+func (g *glassWritableStorage) cachedPostingList(term string) (*glass.PostingList, error) {
+	if pl, ok := g.postCache[term]; ok {
+		return pl, nil
+	}
+	pl, err := g.db.PostingList(term)
+	if err != nil {
+		return nil, mapGlassError(err)
+	}
+	if pl.Entries == nil {
+		pl.Entries = []glass.PostlistEntry{}
+	}
+	g.postCache[term] = pl
+	return pl, nil
+}
+
+// slicePostingIter iterates an already decoded posting list; SkipTo is a
+// binary search.  The writable handle has a single B-tree cursor shared by
+// all reads, so it cannot hand out independent lazy cursors; it still
+// serves the iterator interface so that AND evaluation drives from the
+// shortest list without re-reading positions.
+type slicePostingIter struct {
+	posts []posting
+	i     int
+}
+
+func (it *slicePostingIter) Next() (posting, bool, error) {
+	if it.i >= len(it.posts) {
+		return posting{}, false, nil
+	}
+	p := it.posts[it.i]
+	it.i++
+	return p, true, nil
+}
+
+func (it *slicePostingIter) SkipTo(did uint32) (posting, bool, error) {
+	lo, hi := it.i, len(it.posts)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if it.posts[m].DocID < did {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	it.i = lo
+	if lo >= len(it.posts) {
+		return posting{}, false, nil
+	}
+	return it.posts[lo], true, nil
+}
+
+func (it *slicePostingIter) Len() int { return len(it.posts) }
+
+func (it *slicePostingIter) Close() {}
+
+// PostingsIterators implements postingsIteratorProvider over the cached
+// posting lists (no positions).
+func (g *glassWritableStorage) PostingsIterators(terms []string, withPos bool) ([]postingIter, error) {
+	out := make([]postingIter, len(terms))
+	for i, term := range terms {
+		posts, err := g.PostingsNoPos(term)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = &slicePostingIter{posts: posts}
 	}
 	return out, nil
 }
@@ -204,8 +270,9 @@ func (g *glassWritableStorage) DocLenTable() []uint32 {
 	g.readMu.Lock()
 	defer g.readMu.Unlock()
 	g.refresh()
-	_, lastDocID, _ := g.db.Stats()
-	t := make([]uint32, lastDocID+2)
+	// version.LastDocID also counts deleted and staged documents and is
+	// maintained on add/replace; DB.Stats() would read every document.
+	t := make([]uint32, g.db.Version().LastDocID+2)
 	for id, l := range g.docLens {
 		if int(id) < len(t) {
 			t[id] = l
@@ -233,9 +300,9 @@ func (g *glassWritableStorage) Postings(term string) ([]posting, error) {
 	defer g.mu.RUnlock()
 	g.readMu.Lock()
 	defer g.readMu.Unlock()
-	pl, err := g.db.PostingList(term)
+	pl, err := g.cachedPostingList(term)
 	if err != nil {
-		return nil, mapGlassError(err)
+		return nil, err
 	}
 	out := make([]posting, len(pl.Entries))
 	for i, e := range pl.Entries {

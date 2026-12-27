@@ -58,6 +58,29 @@ type reopener interface {
 	Reopen() (bool, error)
 }
 
+// postingIter iterates a term's postings in ascending docid order without
+// materialising the whole list.  Callers must Close it.
+type postingIter interface {
+	// Next returns the following posting; ok is false at the end.
+	Next() (posting, bool, error)
+	// SkipTo returns the first posting with DocID >= did; ok is false if
+	// none.  did may be below the current position.
+	SkipTo(did uint32) (posting, bool, error)
+	// Len is the number of postings in the list.
+	Len() int
+	Close()
+}
+
+// postingsIteratorProvider is an optional storage capability returning
+// lazy iterators for a group of terms in one go (storages that serialise
+// readers with a non-reentrant lock open the whole group under one lock).
+// A nil result (with nil error) means the storage cannot iterate these
+// terms lazily and the caller must use Postings.  The caller must Close
+// every returned iterator.
+type postingsIteratorProvider interface {
+	PostingsIterators(terms []string, withPos bool) ([]postingIter, error)
+}
+
 // postingsNoPosProvider is an optional storage capability that returns a
 // term's postings without positions.  Non-positional queries use it to skip
 // the per-document position lookups that Postings performs on some backends.

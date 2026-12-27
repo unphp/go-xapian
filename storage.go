@@ -1145,6 +1145,136 @@ func (s *diskStorage) postingsLocked(term string) ([]posting, error) {
 	return result, nil
 }
 
+// filePostingsIter decodes a base-segment postings list one posting at a
+// time from a single ReadAt of its byte range (no per-posting I/O).  It is
+// only used for handles without any delta, so the base region is the whole
+// list.
+type filePostingsIter struct {
+	s       *diskStorage
+	f       *os.File
+	buf     []byte
+	pos     int
+	count   uint32
+	i       uint32
+	prev    uint32
+	withPos bool
+	refs    *int
+}
+
+func (it *filePostingsIter) read() (posting, bool, error) {
+	if it.i >= it.count || it.pos+12 > len(it.buf) {
+		return posting{}, false, nil
+	}
+	delta := binary.LittleEndian.Uint32(it.buf[it.pos:])
+	wdf := binary.LittleEndian.Uint32(it.buf[it.pos+4:])
+	npos := binary.LittleEndian.Uint32(it.buf[it.pos+8:])
+	it.pos += 12
+	it.i++
+	p := posting{DocID: it.prev + delta, Wdf: wdf}
+	it.prev = p.DocID
+	if npos > 0 {
+		if it.pos+4*int(npos) > len(it.buf) {
+			return posting{}, false, newError("SerialisationError", "postings stream: truncated positions")
+		}
+		if it.withPos {
+			p.Pos = make([]uint32, npos)
+			for j := range p.Pos {
+				p.Pos[j] = binary.LittleEndian.Uint32(it.buf[it.pos+4*j:])
+			}
+		}
+		it.pos += 4 * int(npos)
+	}
+	return p, true, nil
+}
+
+func (it *filePostingsIter) Next() (posting, bool, error) { return it.read() }
+
+func (it *filePostingsIter) SkipTo(did uint32) (posting, bool, error) {
+	// The list is sorted; a galloping search over the decoded prefix is
+	// not worth it for the sizes involved, so scan.
+	for {
+		p, ok, err := it.read()
+		if err != nil || !ok || p.DocID >= did {
+			return p, ok, err
+		}
+	}
+}
+
+func (it *filePostingsIter) Len() int { return int(it.count) }
+
+func (it *filePostingsIter) Close() {
+	if it.refs == nil {
+		return
+	}
+	*it.refs--
+	if *it.refs == 0 {
+		_ = it.f.Close()
+		it.s.mu.RUnlock()
+	}
+	it.refs = nil
+}
+
+type emptyPostingIter struct{}
+
+func (emptyPostingIter) Next() (posting, bool, error)         { return posting{}, false, nil }
+func (emptyPostingIter) SkipTo(uint32) (posting, bool, error) { return posting{}, false, nil }
+func (emptyPostingIter) Len() int                             { return 0 }
+func (emptyPostingIter) Close()                               {}
+
+// PostingsIterators implements postingsIteratorProvider for handles without
+// deltas; the read lock is held until the last iterator is Closed.
+func (s *diskStorage) PostingsIterators(terms []string, withPos bool) ([]postingIter, error) {
+	s.mu.RLock()
+	if s.closed || s.writable || len(s.dirtyTerms) > 0 {
+		s.mu.RUnlock()
+		return nil, nil
+	}
+	refs := new(int)
+	var f *os.File
+	out := make([]postingIter, len(terms))
+	fail := func(err error) ([]postingIter, error) {
+		for _, x := range out {
+			if x != nil {
+				x.Close()
+			}
+		}
+		if f != nil {
+			f.Close()
+		}
+		s.mu.RUnlock()
+		return nil, err
+	}
+	for i, term := range terms {
+		ti, ok := s.terms[term]
+		if !ok {
+			out[i] = emptyPostingIter{}
+			continue
+		}
+		if f == nil {
+			var err error
+			f, err = os.Open(filepath.Join(s.path, fmt.Sprintf("gen-%d", s.meta.Generation), "postings"))
+			if err != nil {
+				return fail(newError("DatabaseError", "cannot open postings: %v", err))
+			}
+		}
+		buf := make([]byte, ti.Length)
+		if _, err := f.ReadAt(buf, int64(ti.Offset)); err != nil {
+			return fail(newError("DatabaseError", "postings stream: %v", err))
+		}
+		if len(buf) < 4 {
+			return fail(newError("SerialisationError", "postings stream: truncated"))
+		}
+		it := &filePostingsIter{s: s, f: f, buf: buf, pos: 4, withPos: withPos, refs: refs}
+		it.count = binary.LittleEndian.Uint32(buf[:])
+		if uint64(it.count)*12 > uint64(len(buf)-4) {
+			return fail(newError("SerialisationError", "invalid postings count"))
+		}
+		*refs++
+		out[i] = it
+	}
+	return out, nil
+}
+
 func (s *diskStorage) Postings(term string) ([]posting, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

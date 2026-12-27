@@ -530,6 +530,10 @@ func (db *DB) Positions(did uint32, term string) ([]uint32, error) {
 	return db.positions(did, term)
 }
 
+// Version returns the database's version state (document count, last
+// document id, bounds) without reading anything.
+func (db *DB) Version() *Version { return db.version }
+
 // Synonyms returns the synonyms of term.
 func (db *DB) Synonyms(term string) []string {
 	tag, found, _ := db.writers[Synonym].Get([]byte(term))
