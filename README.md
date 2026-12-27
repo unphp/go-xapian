@@ -198,6 +198,22 @@ reported 7 value-statistics errors), and under concurrent requests a cursor
 recycled to the process-wide pool was released again by the match that had
 registered it (now guarded by object generations; `TestConcurrentReadsMatches`).
 
+Validation beyond benchmarks: a write soak rewrites the 2,020-document PPOS
+corpus three times (one commit per document) while four reader threads keep
+issuing the 596 real queries; libxapian's `xapian-check` is clean after every
+pass, 26,981 concurrent reads completed with no error, and all 596 query
+responses are identical across passes.  The in-repository
+`TestWriteRewriteSoakWithConcurrentReads` runs the same pattern on a
+deterministic 300-document corpus with `glass.Check` and libxapian's
+`xapian-check` after each round (`-race` clean).  It found three concurrent
+reader/writer gaps, all fixed: a match-time read error from a newer revision
+is returned as `DatabaseModifiedError` (reopen and retry, as with libxapian)
+instead of panicking; the stale-block check precedes the freelist check, so a
+block freed by a newer revision is stale rather than corrupt; and the object
+pool generations used by `EndMatch` are atomic.  A full replay of the 596 real
+queries through the two services (responses compared except the timing field)
+gave 0 mismatches — cgo 1.86 s, pure Go 2.25 s (1.21×).
+
 Replication benchmark (50,000-document, ~70 MB master, loopback, median of
 4 runs, repeated): full copy is in the same range for both implementations
 (about 20–30 ms; run-to-run noise dominates); an incremental sync of two
