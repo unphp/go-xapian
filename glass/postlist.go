@@ -528,16 +528,18 @@ func (pl *PostList) JumpTo(desiredDid uint32) bool {
 }
 
 // GetDocIDRange returns the first docid of the list and the last docid of the
-// last chunk (0 when unknown because the last chunk was never read, or for an
-// empty list) (GlassPostList::get_docid_range).
+// last chunk (GlassPostList::get_docid_range).  Conventions of the Go port:
+// an empty list is (1, 0); an unknown last docid (the last chunk was never
+// read) is ^uint32(0), the native caller-supplied default docid(-1).
 func (pl *PostList) GetDocIDRange() (first, last uint32) {
 	if pl.tag == nil {
-		last = 0
-		return 0, 0
+		return 1, 0
 	}
 	first = pl.firstDidInChunk
 	if pl.isLastChunk {
 		last = pl.lastDidInChunk
+	} else {
+		last = GlassMaxDocID
 	}
 	return first, last
 }
