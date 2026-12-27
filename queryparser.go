@@ -1425,7 +1425,7 @@ mainLoop:
 		unstemmed := term
 		term = strings.ToLower(term)
 		stemTerm := st.qp.stemStrategy
-		if st.qp.stem == nil {
+		if st.qp.stem == nil || isChineseStemmer(st.qp.stem) {
 			stemTerm = StemNone
 		}
 		if stemTerm != StemNone {
@@ -1639,6 +1639,12 @@ func (qp *QueryParser) parse(queryString string, flags QueryParserFlag) (*queryN
 }
 
 func (qp *QueryParser) parseOnce(queryString string, flags QueryParserFlag) (*queryNode, error) {
+	if isChineseStemmer(qp.stem) {
+		// Stem("chinese") is a character normaliser: apply it to the whole
+		// query string (so n-grams are formed from normalised text) and
+		// disable "Z" term generation below.
+		queryString = normalizeChinese(queryString)
+	}
 	defOp := qp.defaultOp
 	if flags&FlagNoPositions != 0 && isPositionalOp(defOp) {
 		defOp = OpAnd

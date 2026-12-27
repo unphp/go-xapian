@@ -154,7 +154,7 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 - 多库合并视图只读，构建时对分片 docid 范围取快照；分片布局变化后需重新构建合并视图。
 - 只读 glass 句柄在写入者提交期间若遇到被回收的块，会像 libxapian 一样报 `DatabaseModifiedError`；但 Go 中不带错误返回值的 getter（`TermFrequency`、`AllTerms`、`Metadata`、`Spellings` 等）无法上报该错误，只能返回零值；并发写入场景下使用这些方法请在写后 `Reopen` 重试。
 - 仍未实现：`remove_posting` 级位置删除、Xapian glass 格式互操作、英语以外的词干。`net/rpc` 传输只读；远程写入请使用 Xapian 协议（`-xapian -writable`）。
-- 词干仅内置英语 Porter2；其他语言代码返回 `InvalidArgumentError`（与 Xapian 对未知语言的报错一致）。
+- 词干仅内置英语 Porter2；其他语言代码返回 `InvalidArgumentError`（与 Xapian 对未知语言的报错一致）。**例外（扩展）**：`NewStem("chinese")` / `"zh"` 不是词干而是**中文文本归一化器**——繁体→简体（OpenCC 1.1.9 `TSCharacters` 表，3,751 对）+ 全角 ASCII→半角 + 全角空格；TermGenerator 在切分前、QueryParser 在词法分析前对整段文本应用，不生成 `Z` 词项。libxapian 没有 `Stem("chinese")`。
 - `NEAR`/`PHRASE` 依赖 TermGenerator 写入的位置信息；手工 `AddTerm` 的文档无位置。
 - 停用词在 `StopStemmed`（默认）下不会从短语、NEAR/ADJ 或布尔算子操作数中移除，这是 libxapian 的既定行为；若索引时用了 `Stopper`，请改用 `StopAll`。
 - `MSet.GetMatchesEstimated()` 返回精确匹配数（Xapian 在大库上为估算值，此处更准确但语义略有差异）。

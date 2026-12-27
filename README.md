@@ -372,6 +372,8 @@ If your code relied on the previous hand-written parser, these behaviour changes
 
 ## Known limitations
 
+- **Extension:** `NewStem("chinese")` / `"zh"` is not a stemmer but a **Chinese text normaliser** — traditional→simplified (OpenCC 1.1.9 `TSCharacters`, 3,751 pairs), full-width ASCII→ASCII, ideographic space→space. TermGenerator applies it to the whole text before tokenising, QueryParser to the whole query string before lexing; no `Z` terms are generated. libxapian has no `Stem("chinese")`.
+
 - ESet expansion now uses RSet document term lists (`docterms` in the base segment) and falls back to a full scan only for databases created before that file existed. There is no `ExpandDecider` hook yet.
 - Spelling suggestions filter candidates with Xapian's fragment scheme but still compute edit distance over every fragment candidate (Xapian does the same per candidate); for very large dictionaries a query may read many candidates.
 - `FlagAutoMultiwordSynonyms` is accepted but expands single terms only; true multi-word synonym groups are not implemented.
@@ -380,5 +382,6 @@ If your code relied on the previous hand-written parser, these behaviour changes
 - A read-only glass handle used while a writer is committing reports reclaimed blocks as `DatabaseModifiedError` (as libxapian does), but Go getters without an error result (`TermFrequency`, `AllTerms`, `Metadata`, `Spellings`, ...) cannot surface it and return their zero value; call `Reopen` and retry around concurrent writes when using those.
 - Positional `remove_posting`, Xapian glass-format interoperability, and non-English stemmers remain unimplemented.  The `net/rpc` transport is read-only; writes over the wire need the Xapian protocol (`-xapian -writable`).
 - Stemming covers English Porter2 only; other language codes return `InvalidArgumentError` like Xapian does for unknown languages.
+- **Extension:** `NewStem("chinese")` / `"zh"` is not a stemmer but a **Chinese text normaliser** — traditional→simplified (OpenCC 1.1.9 `TSCharacters`, 3,751 pairs), full-width ASCII→ASCII, ideographic space→space. TermGenerator applies it to the whole text before tokenising, QueryParser to the whole query string before lexing; no `Z` terms are generated. libxapian has no `Stem("chinese")`.
 - `NEAR`/`PHRASE` rely on positions written by TermGenerator; documents built purely from `AddTerm` carry no positions.
 - `MSet.GetMatchesEstimated()` returns the exact match count (Xapian estimates on large corpora).

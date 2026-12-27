@@ -19,6 +19,8 @@ func NewStem(language string) (*Stem, error) {
 	switch lang {
 	case "english", "en":
 		impl = englishStemmer{}
+	case "chinese", "zh":
+		impl = chineseStemmer{}
 	case "none", "":
 		impl = noneStemmer{}
 	default:
@@ -156,6 +158,12 @@ func (tg *TermGenerator) index(text string, wdfInc uint32, prefix string) error 
 	if tg.doc == nil || tg.doc.closed {
 		return newError("InvalidOperationError", "TermGenerator has no document set")
 	}
+	if isChineseStemmer(tg.stem) {
+		// Stem("chinese") normalises characters; do it before tokenising so
+		// CJK n-grams and positions are computed on normalised text, and do
+		// not add "Z" terms (there is nothing to stem).
+		text = normalizeChinese(text)
+	}
 	for _, tok := range tokenizeWords(text, tg.flags&TermGeneratorCjkNgram != 0) {
 		term := prefix + tok.Text
 		if tok.Positional {
@@ -164,7 +172,7 @@ func (tg *TermGenerator) index(text string, wdfInc uint32, prefix string) error 
 		} else {
 			_ = tg.doc.AddTerm(term, wdfInc)
 		}
-		if tg.stem != nil && shouldStemTerm(tok.Text) {
+		if tg.stem != nil && !isChineseStemmer(tg.stem) && shouldStemTerm(tok.Text) {
 			// With STEM_SOME (Xapian's default), TermGenerator adds both the
 			// original term (with positions) and the Z-prefixed stemmed term
 			// (without positions).
