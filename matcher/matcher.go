@@ -6,9 +6,9 @@
 // api/result.h (Result, convert_to_percent), matcher/protomset.h (ProtoMSet:
 // the in-progress MSet with its worst-result heap, thresholds and the final
 // bound/estimate calculation) and the local part of matcher/matcher.cc
-// (Matcher::get_local_mset).  The Collapser is not ported yet: requests with
-// a collapse key are refused with ErrCollapseUnsupported so the caller can
-// fall back.
+// (Matcher::get_local_mset), with collapsing (matcher/collapser.go) and
+// spies (matcher/spymaster.h).  A match decider, key maker and time limits
+// are not ported (Enquire has no API for them here).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -20,9 +20,6 @@ import (
 	"math"
 	"sort"
 )
-
-// ErrCollapseUnsupported reports that set_collapse_key is not yet ported.
-var ErrCollapseUnsupported = errors.New("xapian: matcher port: collapse key not supported yet")
 
 // SortSetting is Xapian::Enquire::Internal::sort_setting.
 type SortSetting int
@@ -54,6 +51,8 @@ type Result struct {
 	// collapseCount is Result::collapse_count.
 	collapseCount uint32
 	percent       int
+	// collapseKey is Result::collapse_key (set by the Collapser).
+	collapseKey string
 }
 
 // NewResult is Result(weight, did).
@@ -79,6 +78,15 @@ func (r *Result) GetPercent() int { return r.percent }
 
 // GetCollapseCount is Result::get_collapse_count.
 func (r *Result) GetCollapseCount() uint32 { return r.collapseCount }
+
+// SetCollapseCount is Result::set_collapse_count.
+func (r *Result) SetCollapseCount(n uint32) { r.collapseCount = n }
+
+// GetCollapseKey is Result::get_collapse_key.
+func (r *Result) GetCollapseKey() string { return r.collapseKey }
+
+// SetCollapseKey is Result::set_collapse_key.
+func (r *Result) SetCollapseKey(k string) { r.collapseKey = k }
 
 // MSetCmp is MSetCmp: true when a sorts before b.
 type MSetCmp func(a, b *Result) bool
@@ -233,26 +241,35 @@ type ProtoMSet struct {
 	percentThresholdFactor float64
 	percentScale           float64
 	pltree                 *PostListTree
+	collapser              *Collapser
 	maxPossible            float64
 	stopOnceFull           bool
 }
 
-// NewProtoMSet is ProtoMSet(...) without the collapser.
-func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy SortSetting, totalSubqs uint32, pltree *PostListTree, percentThreshold int, percentThresholdFactor, maxPossible float64, stopOnceFull bool) *ProtoMSet {
+// NewProtoMSet is ProtoMSet(first, max_items, check_at_least, mcmp, sort_by,
+// total_subqs, pltree, collapse_key, collapse_max, percent_threshold,
+// percent_threshold_factor, max_possible, stop_once_full, time_limit).
+// collapseMax 0 means no collapsing.
+func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy SortSetting, totalSubqs uint32, pltree *PostListTree, collapseKey, collapseMax uint32, percentThreshold int, percentThresholdFactor, maxPossible float64, stopOnceFull bool) *ProtoMSet {
 	p := &ProtoMSet{
 		checkAtLeast: checkAtLeast, sortBy: sortBy, mcmp: mcmp, first: first,
 		totalSubqs: totalSubqs, percentThreshold: percentThreshold,
 		percentThresholdFactor: percentThresholdFactor, pltree: pltree,
 		maxPossible: maxPossible, stopOnceFull: stopOnceFull,
-		minHeap: &protoHeap{},
+		minHeap:   &protoHeap{},
+		collapser: NewCollapser(collapseKey, collapseMax, nil, mcmp),
 	}
 	p.minHeap.protomset = p
+	p.collapser.results = &p.results
 	p.maxSize = first + maxItems
 	if p.maxSize < 1 {
 		p.maxSize = 1
 	}
 	return p
 }
+
+// GetCollapser is ProtoMSet::get_collapser.
+func (p *ProtoMSet) GetCollapser() *Collapser { return p.collapser }
 
 func (p *ProtoMSet) size() uint32          { return uint32(len(p.results)) }
 func (p *ProtoMSet) full() bool            { return p.size() == p.maxSize }
@@ -291,6 +308,9 @@ func (p *ProtoMSet) handleMinWeightPending(finalising bool) bool {
 		}
 		if i != j {
 			p.results[j] = p.results[i]
+			if p.collapser.Active() {
+				p.collapser.ResultHasMoved(i, j)
+			}
 		}
 		if weightFirst && p.results[j].weight < newMinWeight {
 			newMinWeight = p.results[j].weight
@@ -313,14 +333,14 @@ func (p *ProtoMSet) handleMinWeightPending(finalising bool) bool {
 			return false
 		}
 	}
-	if !finalising && minElt != 0 {
+	if !finalising && minElt != 0 && !p.collapser.Active() {
 		p.results[0], p.results[minElt] = p.results[minElt], p.results[0]
 	}
 	return true
 }
 
-// earlyReject is ProtoMSet::early_reject (no collapser, no spies).
-func (p *ProtoMSet) earlyReject(newItem *Result, calculatedWeight bool) bool {
+// earlyReject is ProtoMSet::early_reject.
+func (p *ProtoMSet) earlyReject(newItem *Result, calculatedWeight bool, spymaster *SpyMaster) bool {
 	if p.minHeap.Len() == 0 {
 		return false
 	}
@@ -328,21 +348,52 @@ func (p *ProtoMSet) earlyReject(newItem *Result, calculatedWeight bool) bool {
 	if p.mcmp(newItem, &p.results[worstIdx]) {
 		return false
 	}
-	p.knownMatchingDocs++
-	weight := newItem.weight
-	if !calculatedWeight {
-		weight = p.pltree.GetWeight()
+	if !p.collapser.Active() {
+		p.knownMatchingDocs++
+		weight := newItem.weight
+		if !calculatedWeight {
+			weight = p.pltree.GetWeight()
+		}
+		if spymaster != nil {
+			spymaster.Call(newItem.GetDocID(), weight)
+		}
+		p.UpdateMaxWeight(weight)
+		return true
 	}
-	p.UpdateMaxWeight(weight)
-	return true
+	if p.checkedEnough() {
+		weight := newItem.weight
+		if !calculatedWeight {
+			weight = p.pltree.GetWeight()
+		}
+		p.UpdateMaxWeight(weight)
+		return true
+	}
+	return false
 }
 
-// process is ProtoMSet::process (no collapser).
-func (p *ProtoMSet) process(newItem Result) bool {
+// process is ProtoMSet::process.
+func (p *ProtoMSet) process(newItem Result, vsdoc *ValueStreamDocument) bool {
 	p.UpdateMaxWeight(newItem.weight)
-	p.add(newItem)
-	if p.stopOnceFull && p.full() && p.checkedEnough() {
-		return false
+	if !p.collapser.Active() {
+		p.add(newItem)
+	} else {
+		res := p.collapser.Check(&newItem, vsdoc)
+		switch res {
+		case collapseReject:
+			return true
+		case collapseReplace:
+			p.replace(p.collapser.OldItem, newItem)
+			return true
+		}
+		elt := p.add(newItem)
+		if res != collapseEmpty && elt != ^uint32(0) {
+			p.collapser.Process(res, elt)
+		}
+	}
+	if p.stopOnceFull {
+		if p.full() && p.checkedEnough() {
+			return false
+		}
 	}
 	return true
 }
@@ -463,25 +514,21 @@ func (m *MSet) GetUncollapsedMatchesEstimated() uint32 {
 	return RoundEstimate(m.UncollapsedLowerBound, m.UncollapsedUpperBound, m.UncollapsedEstimated)
 }
 
-// finalise is ProtoMSet::finalise without a match decider or collapser.
+// finalise is ProtoMSet::finalise (without a match decider).
 func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, maxItems uint32) *MSet {
 	p.finalisePercentages()
 	var matchesLowerBound, matchesEstimated, matchesUpperBound uint32
 	var uncollapsedLowerBound, uncollapsedEstimated, uncollapsedUpperBound uint32
-	if !p.full() || p.knownMatchingDocs < p.checkAtLeast {
-		// No collapser: an untruncated match has exact bounds.
+	if !p.collapser.Active() && (!p.full() || p.knownMatchingDocs < p.checkAtLeast) {
+		// An untruncated match without collapsing has exact bounds.
 		var m uint32
 		if !p.full() {
 			m = p.size()
 		} else {
 			m = p.knownMatchingDocs
 		}
-		matchesLowerBound = m
-		matchesEstimated = m
-		matchesUpperBound = m
-		uncollapsedLowerBound = matchesLowerBound
-		uncollapsedEstimated = matchesEstimated
-		uncollapsedUpperBound = matchesUpperBound
+		matchesLowerBound, matchesEstimated, matchesUpperBound = m, m, m
+		uncollapsedLowerBound, uncollapsedEstimated, uncollapsedUpperBound = m, m, m
 	} else {
 		for i, est := range estimates {
 			if est != nil {
@@ -494,20 +541,78 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 		uncollapsedLowerBound = matchesLowerBound
 		uncollapsedEstimated = matchesEstimated
 		uncollapsedUpperBound = matchesUpperBound
-		if p.knownMatchingDocs > matchesLowerBound {
-			matchesLowerBound = p.knownMatchingDocs
-		}
-		if p.knownMatchingDocs > matchesEstimated {
-			matchesEstimated = p.knownMatchingDocs
+		if !p.full() {
+			matchesLowerBound = p.size()
+			matchesEstimated = matchesLowerBound
+			matchesUpperBound = matchesLowerBound
+			if matchesLowerBound > uncollapsedLowerBound {
+				uncollapsedLowerBound = matchesLowerBound
+			}
+		} else {
+			estimateScale := 1.0
+			uniqueRate := 1.0
+			if p.collapser.Active() {
+				matchesLowerBound = p.collapser.GetMatchesLowerBound()
+				docsConsidered := p.collapser.GetDocsConsidered()
+				dupsIgnored := p.collapser.GetDupsIgnored()
+				if docsConsidered > 0 {
+					unique := float64(docsConsidered - dupsIgnored)
+					uniqueRate = unique / float64(docsConsidered)
+				}
+				matchesUpperBound -= dupsIgnored
+			}
+			if p.percentThreshold != 0 {
+				estimateScale *= 1.0 - p.percentThresholdFactor
+				matchesLowerBound = p.size()
+				if p.collapser.Active() {
+					uncollapsedLowerBound = matchesLowerBound
+				}
+			}
+			if p.collapser.Active() && estimateScale != 1.0 {
+				uncollapsedEstimated = uint32(float64(uncollapsedEstimated)*estimateScale + 0.5)
+			}
+			estimateScale *= uniqueRate
+			if estimateScale != 1.0 {
+				matchesEstimated = uint32(float64(matchesEstimated)*estimateScale + 0.5)
+				if matchesEstimated < matchesLowerBound {
+					matchesEstimated = matchesLowerBound
+				}
+			}
+			if p.collapser.Active() {
+				matchesEstimated = clampU32(matchesEstimated, matchesLowerBound, matchesUpperBound)
+				// (no mdecider, no percent threshold: uncollapsed lower
+				// bound stays the estimate's)
+				if matchesLowerBound > uncollapsedLowerBound {
+					uncollapsedLowerBound = matchesLowerBound
+				}
+				if uncollapsedEstimated < uncollapsedLowerBound {
+					uncollapsedEstimated = uncollapsedLowerBound
+				} else if uncollapsedEstimated > uncollapsedUpperBound {
+					uncollapsedEstimated = uncollapsedUpperBound
+				}
+			} else if p.percentThreshold == 0 {
+				if p.knownMatchingDocs > matchesLowerBound {
+					matchesLowerBound = p.knownMatchingDocs
+				}
+				if p.knownMatchingDocs > matchesEstimated {
+					matchesEstimated = p.knownMatchingDocs
+				}
+				uncollapsedLowerBound = matchesLowerBound
+				uncollapsedEstimated = matchesEstimated
+				uncollapsedUpperBound = matchesUpperBound
+			} else {
+				uncollapsedLowerBound = matchesLowerBound
+				uncollapsedEstimated = matchesEstimated
+				uncollapsedUpperBound = matchesUpperBound
+			}
 		}
 	}
 	if p.first != 0 {
 		if p.first > p.size() {
 			p.results = nil
 		} else {
-			// nth_element over the reversed range puts the best `first`
-			// results (those that sort before *nth under mcmp) at the end of
-			// results; erase(results.end() - first, end) drops them, leaving
+			// nth_element over the reversed range puts the best "first"
+			// results at the end of results; erase drops them, leaving
 			// ranks first .. first + maxitems.
 			nthElementResult(p.results, int(p.first), p.mcmp)
 			p.results = p.results[p.first:]
@@ -517,6 +622,7 @@ func (p *ProtoMSet) finalise(locals []*LocalSubMatch, estimates []*EstimateOp, m
 	}
 	if len(p.results) != 0 {
 		sort.SliceStable(p.results, func(i, j int) bool { return p.mcmp(&p.results[i], &p.results[j]) })
+		p.collapser.Finalise(p.minWeight, p.percentThreshold)
 		p.calculatePercentages()
 	}
 	return &MSet{
@@ -578,9 +684,9 @@ type Spy func(did uint32, weight float64)
 
 // GetLocalMSet is Matcher::get_local_mset for a database of one or more
 // local shards, without a match decider, key maker, collapser or time limit.
-func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, shardBase []uint32, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spy Spy) (*MSet, error) {
-	if percentThreshold != 0 && sortBy == SortVal {
-		return nil, errors.New("xapian: UnimplementedError: Use of a percentage cutoff while sorting by value without relevance is not implemented")
+func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, shardBase []uint32, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, collapseKey, collapseMax uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spies []Spy) (*MSet, error) {
+	if percentThreshold != 0 && (sortBy == SortVal || sortBy == SortValRel) {
+		return nil, errors.New("xapian: UnimplementedError: Use of a percentage cutoff while sorting primary by value isn't currently supported")
 	}
 	vsrc := &shardValueSource{shards: shards}
 	vsdoc := NewValueStreamDocument(vsrc)
@@ -667,13 +773,18 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, sha
 				ub += r.Max
 			}
 		}
+		uncollapsedLB := lb
+		if collapseMax != 0 && lb > collapseMax {
+			lb = collapseMax
+		}
 		return &MSet{First: first, MatchesUpperBound: ub, MatchesLowerBound: lb, MatchesEstimated: est,
-			UncollapsedUpperBound: ub, UncollapsedLowerBound: lb, UncollapsedEstimated: est, MaxPossible: maxPossible}, nil
+			UncollapsedUpperBound: ub, UncollapsedLowerBound: uncollapsedLB, UncollapsedEstimated: est, MaxPossible: maxPossible}, nil
 	}
+	spymaster := NewSpyMaster(spies)
 	sortForward := order != Descending
 	mcmp := GetMSetCmpFunction(sb, sortForward, sortValReverse)
 	stopOnceFull := sortForward && len(shards) == 1 && sb == SortDocID
-	proto := NewProtoMSet(first, maxItems, checkAtLeast, mcmp, sb, totalSubqs, pltree, percentThreshold, percentFactor, maxPossible, stopOnceFull)
+	proto := NewProtoMSet(first, maxItems, checkAtLeast, mcmp, sb, totalSubqs, pltree, collapseKey, collapseMax, percentThreshold, percentFactor, maxPossible, stopOnceFull)
 	proto.SetNewMinWeight(weightThreshold)
 	for {
 		minWeight := proto.GetMinWeight()
@@ -700,7 +811,7 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, sha
 		newItem := NewResult(weight, pltree.GetDocID())
 		if sb != SortDocID && sb != SortRel {
 			newItem.SetSortKey(vsdoc.GetValue(*sortKey))
-			if proto.earlyReject(&newItem, calculatedWeight) {
+			if proto.earlyReject(&newItem, calculatedWeight, &spymaster) {
 				continue
 			}
 		}
@@ -708,10 +819,10 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, sha
 			weight = pltree.GetWeight()
 			newItem.SetWeight(weight)
 		}
-		if spy != nil {
-			spy(newItem.GetDocID(), weight)
+		if spymaster.Active() {
+			spymaster.Call(newItem.GetDocID(), weight)
 		}
-		if !proto.process(newItem) {
+		if !proto.process(newItem, vsdoc) {
 			break
 		}
 	}

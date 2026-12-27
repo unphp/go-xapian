@@ -337,7 +337,7 @@ func toMatcherQuery(n *queryNode) *matcher.Query {
 // yet (collapse key, match spies, non-default BM25 parameters, remote or
 // multi-database handles), so the caller can fall back.
 func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, bool, error) {
-	if !portedMatcher || e.collapseSet || len(e.matchSpies) != 0 || e.topKPruning {
+	if !portedMatcher || e.topKPruning {
 		return nil, false, nil
 	}
 	l, ok := e.db.st.(*lockedGlassStorage)
@@ -394,13 +394,29 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 		sortKey = &slot
 		sortValueReverse = e.sortReverse
 	}
+	collapseKey, collapseMax := glass.BadValueNo, uint32(0)
+	if e.collapseSet {
+		collapseKey, collapseMax = uint32(e.collapseKey), uint32(e.collapseMax)
+	}
+	var spies []matcher.Spy
+	if len(e.matchSpies) != 0 {
+		// SpyMaster::operator()(doc, weight): the spies receive the document
+		// (its values, data and terms) at the matched docid.
+		spies = append(spies, func(did uint32, weight float64) {
+			doc, err := e.db.GetDocument(uint(did))
+			if err != nil {
+				return
+			}
+			for _, spy := range e.matchSpies {
+				spy.Match(doc, weight)
+			}
+			doc.Close()
+		})
+	}
 	res, err := matcher.GetLocalMSet(uint32(first), uint32(maxItems), wt,
 		[]matcher.ShardDB{shard}, []uint32{1}, []*matcher.Query{q}, qlen, nil,
-		uint32(checkAtLeast), e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, nil)
+		uint32(checkAtLeast), collapseKey, collapseMax, e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, spies)
 	if err != nil {
-		if err == matcher.ErrCollapseUnsupported {
-			return nil, false, nil
-		}
 		return nil, true, err
 	}
 	ms := &MSet{db: e.db,
