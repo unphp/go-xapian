@@ -45,6 +45,9 @@ type glassStorage struct {
 	valueChunks map[uint32]*glass.ValueChunk
 
 	docLens map[uint32]uint32
+	// doclenPl is the cached document length postlist (GlassPostListTable).
+	doclenPl     *glass.PostList
+	valueManager *glass.ValueManager
 	// docLensLoaded caches loadDocLens' outcome; readers are serialised by
 	// lockedGlassStorage so no sync.Once is needed (and a failed load must
 	// not be cached as "no documents").
@@ -447,50 +450,75 @@ func (gs *glassStorage) Positions(docID uint32, term string) ([]uint32, error) {
 // ---------- documents ----------
 
 // GetDoc returns a document with its data, values and length.
+// doclenList is GlassPostListTable::doclen_pl: the cached postlist of the
+// document length table, moved with jump_to for each lookup
+// (GlassPostListTable::get_doclength).
+func (gs *glassStorage) doclenList() (*glass.PostList, error) {
+	if gs.doclenPl == nil {
+		gs.doclenPl = glass.OpenPostList(gs.tables[glass.Postlist], gs.tables[glass.Position], "")
+	}
+	return gs.doclenPl, nil
+}
+
+// getDoclength is GlassDatabase::get_doclength: false when the document does
+// not exist.
+func (gs *glassStorage) getDoclength(docID uint32) (uint32, bool, error) {
+	pl, err := gs.doclenList()
+	if err != nil {
+		return 0, false, err
+	}
+	ok := pl.JumpTo(docID)
+	if err := pl.Err(); err != nil {
+		return 0, false, glassReadError(err)
+	}
+	if !ok {
+		return 0, false, nil
+	}
+	return pl.GetWDF(), true, nil
+}
+
+// GetDoc is GlassDatabase::open_document(did, lazy = false) plus the reads
+// the Document API performs: existence through the document length table,
+// the data payload from the docdata table, and every value through the
+// value manager (GlassDocument::fetch_data / fetch_all_values).
 func (gs *glassStorage) GetDoc(docID uint32) (*docRecord, error) {
-	if docID == 0 || docID > gs.version.LastDocID {
+	if docID == 0 {
 		return nil, nil
 	}
 	rec, cached := gs.docCache[docID]
 	if cached {
 		return rec, nil
 	}
-	// A document exists if it is in the document length list.
-	if _, err := gs.docLen(docID); err != nil {
+	// This will report DocNotFoundError if the document doesn't exist.
+	doclen, exists, err := gs.getDoclength(docID)
+	if err != nil || !exists {
 		return nil, err
 	}
-	if err := gs.loadDocLens(); err != nil {
-		return nil, err
-	}
-	_, exists := gs.docLens[docID]
-	if !exists {
-		return nil, nil
-	}
-	rec = &docRecord{DocID: docID, Values: map[ValueSlot]string{}}
-	if tag, found, err := gs.tables[glass.Docdata].Get(glass.DocDataKey(docID)); err != nil {
+	rec = &docRecord{DocID: docID, Values: map[ValueSlot]string{}, DocLen: doclen}
+	tag, found, err := gs.tables[glass.Docdata].Get(glass.DocDataKey(docID))
+	if err != nil {
 		return nil, glassReadError(err)
-	} else if found {
+	}
+	if found {
 		rec.Data = string(tag)
 	}
-	if tag, found, err := gs.tables[glass.Termlist].Get(glass.TermlistKey(docID)); err != nil {
-		return nil, glassReadError(err)
-	} else if found {
-		tl, err := glass.DecodeTermList(tag)
-		if err != nil {
-			return nil, glassReadError(err)
-		}
-		rec.DocLen = tl.DocLen
-	} else {
-		return nil, nil
+	if gs.valueManager == nil {
+		gs.valueManager = glass.NewValueManager(gs.tables[glass.Postlist], gs.tables[glass.Termlist])
 	}
-	if err := gs.loadValues(docID, rec); err != nil {
-		return nil, err
+	values, err := gs.valueManager.GetAllValues(docID)
+	if err != nil {
+		return nil, glassReadError(err)
+	}
+	for slot, v := range values {
+		rec.Values[ValueSlot(slot)] = v
 	}
 	gs.docCache[docID] = rec
 	return rec, nil
 }
 
-// loadDocLens reads the document length list once per open snapshot.
+// loadDocLens reads the whole document length list once per open snapshot
+// (only the original evaluator's DocLenTable needs it; it uses its own
+// reader so that the cached lookup cursor is not disturbed).
 func (gs *glassStorage) loadDocLens() error {
 	if gs.docLensLoaded {
 		return gs.docLensErr
@@ -510,21 +538,20 @@ func (gs *glassStorage) loadDocLens() error {
 }
 
 // DocLen implements docLenProvider: the document length without decoding the
-// document.
+// document (GlassPostListTable::get_doclength).
 func (gs *glassStorage) DocLen(docID uint32) uint32 {
-	if err := gs.loadDocLens(); err != nil {
+	l, _, err := gs.getDoclength(docID)
+	if err != nil {
 		return 0
 	}
-	return gs.docLens[docID]
+	return l
 }
 
 // docLen is DocLen with an error result (a stale snapshot reports
 // DatabaseModifiedError, as libxapian's readers do).
 func (gs *glassStorage) docLen(docID uint32) (uint32, error) {
-	if err := gs.loadDocLens(); err != nil {
-		return 0, err
-	}
-	return gs.docLens[docID], nil
+	l, _, err := gs.getDoclength(docID)
+	return l, err
 }
 
 // DocTerms implements docTermsProvider: a document's terms with wdf.

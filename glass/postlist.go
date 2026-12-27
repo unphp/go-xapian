@@ -142,6 +142,10 @@ type PostList struct {
 	wdf uint32
 
 	wdfUpperBound uint32
+	// err is the first read error (native code throws DatabaseCorruptError
+	// or DatabaseModifiedError from the same places); once set the list is
+	// at end.
+	err error
 }
 
 // newPostList is GlassPostList::GlassPostList(this_db, term, keep_reference)
@@ -171,7 +175,10 @@ func OpenPostList(postlist, positions *Table, term string) *PostList {
 func (pl *PostList) init() {
 	key := PostlistKey(pl.term)
 	exact, err := pl.cursor.FindGE(key)
-	if err != nil || !exact {
+	if err != nil {
+		panic(err)
+	}
+	if !exact {
 		// postlist for term not found
 		pl.termfreq = 0
 		pl.collfreq = 0
@@ -185,8 +192,7 @@ func (pl *PostList) init() {
 	}
 	tag, err := pl.cursor.Tag()
 	if err != nil {
-		pl.isAtEnd = true
-		return
+		panic(err)
 	}
 	pl.tag = tag
 	pl.pos = 0
@@ -366,14 +372,37 @@ func (pl *PostList) keyTerm() string {
 // Next moves to the next document (GlassPostList::next).  The first call
 // yields the first entry.  wMin is unused for leaf lists.
 func (pl *PostList) Next(wMin float64) error {
-	_ = wMin
-	if pl.haveStarted {
-		if !pl.nextInChunk() {
-			pl.nextChunk()
-		}
-	} else {
-		pl.haveStarted = true
+	if pl.err != nil {
+		return pl.err
 	}
+	return pl.guard(func() {
+		if pl.haveStarted {
+			if !pl.nextInChunk() {
+				pl.nextChunk()
+			}
+		} else {
+			pl.haveStarted = true
+		}
+	})
+}
+
+// Err reports the first read error of the list (nil otherwise).
+func (pl *PostList) Err() error { return pl.err }
+
+// guard runs fn, turning the panic a read error raises (the native code
+// throws) into the list's sticky error.
+func (pl *PostList) guard(fn func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if e, ok := r.(error); ok {
+				pl.err = e
+			} else {
+				pl.err = fmt.Errorf("glass: %v", r)
+			}
+			pl.isAtEnd = true
+		}
+	}()
+	fn()
 	return nil
 }
 
@@ -480,6 +509,14 @@ func (pl *PostList) moveForwardInChunkToAtLeast(desiredDid uint32) bool {
 // SkipTo moves to the next document with docid >= desiredDid
 // (GlassPostList::skip_to).
 func (pl *PostList) SkipTo(desiredDid uint32, wMin float64) error {
+	if pl.err != nil {
+		return pl.err
+	}
+	return pl.guard(func() { pl.skipTo(desiredDid, wMin) })
+}
+
+// skipTo is GlassPostList::skip_to proper.
+func (pl *PostList) skipTo(desiredDid uint32, wMin float64) {
 	_ = wMin
 	// We've started now - if we hadn't already, we're already positioned
 	// at start so there's no need to actually do anything.
@@ -487,7 +524,7 @@ func (pl *PostList) SkipTo(desiredDid uint32, wMin float64) error {
 
 	// Don't skip back, and don't need to do anything if already there.
 	if pl.isAtEnd || desiredDid <= pl.did {
-		return nil
+		return
 	}
 
 	// Move to correct chunk
@@ -496,7 +533,7 @@ func (pl *PostList) SkipTo(desiredDid uint32, wMin float64) error {
 		// Might be at_end now, so we need to check before trying to move
 		// forward in chunk.
 		if pl.isAtEnd {
-			return nil
+			return
 		}
 	}
 
@@ -504,12 +541,21 @@ func (pl *PostList) SkipTo(desiredDid uint32, wMin float64) error {
 	if !pl.moveForwardInChunkToAtLeast(desiredDid) {
 		panic(postlistCorrupt(pl.term, "skip_to past end of chunk"))
 	}
-	return nil
 }
 
 // JumpTo is used for looking up doclens: it moves to desiredDid and reports
 // whether that docid has an entry (GlassPostList::jump_to).
 func (pl *PostList) JumpTo(desiredDid uint32) bool {
+	if pl.err != nil {
+		return false
+	}
+	var ok bool
+	_ = pl.guard(func() { ok = pl.jumpTo(desiredDid) })
+	return ok
+}
+
+// jumpTo is GlassPostList::jump_to proper.
+func (pl *PostList) jumpTo(desiredDid uint32) bool {
 	// We've started now - if we hadn't already, we're already positioned
 	// at start so there's no need to actually do anything.
 	pl.haveStarted = true
@@ -663,8 +709,9 @@ func GetFreqs(postlist *Table, term string) (PostlistFreqs, error) {
 }
 
 // GetDoclength returns the length of document did through the table's cached
-// doclen postlist (GlassPostListTable::get_doclength).
-func GetDoclength(doclenPl *PostList, did uint32) (uint32, bool) {
+// doclen postlist (GlassPostListTable::get_doclength, which throws on a read
+// error): check the list's Err() when ok is false.
+func GetDoclength(doclenPl *PostList, did uint32) (length uint32, ok bool) {
 	if !doclenPl.JumpTo(did) {
 		return 0, false
 	}

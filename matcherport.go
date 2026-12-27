@@ -340,9 +340,6 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 	if !portedMatcher || e.collapseSet || len(e.matchSpies) != 0 || e.topKPruning {
 		return nil, false, nil
 	}
-	if e.bm25K1 != 0 || e.bm25B != 0 || e.bm25MinNormlen != 0 {
-		return nil, false, nil
-	}
 	l, ok := e.db.st.(*lockedGlassStorage)
 	if !ok {
 		return nil, false, nil
@@ -355,7 +352,19 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 	q := toMatcherQuery(e.query)
 	q.Prepare()
 	qlen := uint32(queryLength(e.query))
-	wt := matcher.DefaultBM25Weight()
+	// Xapian::BM25Weight(k1, k2 = 0, k3 = 1, b, min_normlen); a zero Enquire
+	// field means the default.
+	k1, b, minNormlen := e.bm25K1, e.bm25B, e.bm25MinNormlen
+	if k1 == 0 {
+		k1 = 1.0
+	}
+	if b == 0 {
+		b = 0.5
+	}
+	if minNormlen == 0 {
+		minNormlen = 0.5
+	}
+	wt := matcher.NewBM25Weight(k1, 0.0, 1.0, b, minNormlen)
 
 	// first = min(first, docs); maxitems = min(maxitems, docs - first);
 	// checkatleast = min(checkatleast, docs); checkatleast = max(checkatleast, first + maxitems).
