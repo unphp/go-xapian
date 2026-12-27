@@ -1,8 +1,11 @@
 // Copyright (C) 2026 unphp and the go-xapian contributors.
 //
-// Original read path over the glass tables (the on-disk format itself is
-// ported in the glass package); it is not a port of backends/glass/
-// glass_postlist.cc, glass_positionlist.cc or glass_values.cc.
+// Read path over the glass tables.  Document opening and document length
+// lookups follow backends/glass/glass_database.cc (open_document,
+// get_doclength) and glass_document.cc; posting, position and value reads go
+// through the ported cursors in the glass package.  The posting-list
+// materialisation used by the original evaluator (Postings, PostingsNoPos)
+// is original code, not a port.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian

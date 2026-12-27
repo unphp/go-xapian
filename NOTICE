@@ -14,8 +14,17 @@ copyrights remain with their authors.
     protocol (glass_databasereplicator), the remote wire protocol (net/), the
     query parser (queryparser/queryparser.lemony and the LALR tables lemon
     generates from it), BM25 weighting, ESet expansion, spelling correction,
-    sortable serialisation, and the official query-parser test vectors
-    (tests/api_queryparser.cc).  Files carrying this code have a header that
+    sortable serialisation, the official query-parser test vectors
+    (tests/api_queryparser.cc), the glass read cursors (glass_postlist.cc,
+    glass_positionlist.cc, glass_values.cc, glass_valuelist.cc,
+    glass_alltermslist.cc, glass_termlist.cc, glass_alldocspostlist.cc),
+    the document length and value lookups (glass_database.cc read side),
+    the weighting machinery (weight/weightinternal, bm25weight,
+    boolweight), the matcher (matcher/ postlist tree, query optimiser,
+    local sub-match, postlist tree, matcher loop, ProtoMSet, MSetCmp,
+    EstimateOp, the positional and value postlists), the query compilation
+    half of api/queryinternal.cc, common/bitstream.cc and
+    api/roundestimate.h.  Files carrying this code have a header that
     names the original source file.
 
   * Snowball — https://snowballstem.org
