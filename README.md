@@ -117,8 +117,8 @@ figures measure the library, not the harness):
 
 | operation | libxapian | pure Go |
 |---|---|---|
-| index, commit every 1,000 docs | 1.56 s / 6 MB | 1.18 s / 25 MB |
-| index, commit every 100 docs | 1.78 s / 5 MB | 2.18 s / 20 MB |
+| index, commit every 1,000 docs | 1.46 s / 25 MB | 1.16 s / 19 MB |
+| index, commit every 100 docs | 3.33 s / 25 MB | 4.39 s / 20 MB |
 | open 50k-document database | 0.1 ms | 0.1 ms |
 | iterate 10 posting lists × 200 | 16 ms | 16 ms |
 | read 2,000 documents + values × 200 | 630 ms | 160 ms |
