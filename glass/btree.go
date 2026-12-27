@@ -61,7 +61,12 @@ type Table struct {
 	// matchPls lists the posting lists opened since BeginMatch (nil when no
 	// match is in progress); EndMatch releases them.
 	matchPls []*PostList
-	name     string
+	// branchBlocks are the root and branch blocks (level >= 1) read so far,
+	// shared by every cursor through their ref counts (GlassTable's C[j]
+	// that block_to_cursor clones); their number is a small fraction of
+	// the file, so they are never evicted.
+	branchBlocks map[uint32]*cblock
+	name         string
 	// noClose marks a table that shares the database file with the other
 	// tables of a single-file database; Close must leave it open.
 	noClose bool
@@ -81,7 +86,7 @@ func OpenTable(dir string, tableID int, root RootInfo, revision uint32) (*Table,
 	name := TableFiles[tableID]
 	t := &Table{blockSize: root.BlockSize, level: root.Level, root: root.Root,
 		sequential: root.Sequential, fake: root.FakeRoot, revision: revision,
-		blockCache: map[uint32][]byte{}, name: name, checkRevision: true}
+		blockCache: map[uint32][]byte{}, branchBlocks: map[uint32]*cblock{}, name: name, checkRevision: true}
 	if t.blockSize == 0 {
 		t.blockSize = DefaultBlockSize
 	}
@@ -112,7 +117,7 @@ func (t *Table) Close() error {
 func OpenTableFromFile(f *os.File, tableID int, root RootInfo, revision uint32) (*Table, error) {
 	t := &Table{blockSize: root.BlockSize, level: root.Level, root: root.Root,
 		sequential: root.Sequential, fake: root.FakeRoot, revision: revision,
-		blockCache: map[uint32][]byte{}, name: TableFiles[tableID], f: f,
+		blockCache: map[uint32][]byte{}, branchBlocks: map[uint32]*cblock{}, name: TableFiles[tableID], f: f,
 		noClose: true, checkRevision: true}
 	if t.blockSize == 0 {
 		t.blockSize = DefaultBlockSize
@@ -168,6 +173,11 @@ func (t *Table) readBlockInto(n uint32, buf []byte) error {
 		if err != nil {
 			return err
 		}
+		copy(buf, b)
+		return nil
+	}
+	if b, ok := t.blockCache[n]; ok {
+		// A block another cursor read recently: a copy beats a pread.
 		copy(buf, b)
 		return nil
 	}
@@ -324,6 +334,10 @@ var leafPool sync.Pool
 type cblock struct {
 	data []byte
 	refs int
+	// n is the block number; shared marks a branch block kept in the
+	// table's branchBlocks (block_to_cursor's clone(C[j])).
+	n      uint32
+	shared bool
 }
 
 // Cursor returns a new unpositioned cursor.
@@ -335,33 +349,68 @@ func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
 	if k < len(c.stack) && c.stack[k].n == n && c.stack[k].p != nil {
 		return c.stack[k].p, nil
 	}
-	if k > 0 {
-		// Branch blocks are shared and never modified: hand out the
-		// table's cached copy (read on miss), as block_to_cursor's
-		// clone(C[j]) shares the table cursor's block.
-		return c.t.readBlock(n)
+	// Release the buffer this level held (a shared branch block drops its
+	// reference, a leaf goes back to the pool) unless a clone still shares
+	// it, in which case the reference count keeps it alive.
+	if c.t.reader != nil {
+		// A table being written (the writer serves modified blocks): its
+		// blocks change under the cursors, so nothing is shared (native
+		// cursors rebuild on cursor_version changes).
+		b := c.t.newCblock()
+		b.n = n
+		if err := c.t.readBlockInto(n, b.data); err != nil {
+			return nil, err
+		}
+		c.setLevel(k, b)
+		return b.data, nil
 	}
-	// The leaf is read into the cursor's own buffer: a cursor moving
-	// through many leaves must not churn the shared cache.
+	var b *cblock
+	if k > 0 && c.t.branchBlocks == nil {
+		c.t.branchBlocks = map[uint32]*cblock{}
+	}
+	if k > 0 {
+		// block_to_cursor: the table's branch blocks are shared by
+		// reference (clone(C[j])); a new one is read once for everybody.
+		if sb, ok := c.t.branchBlocks[n]; ok {
+			b = sb
+			b.refs++
+		}
+	}
+	if b == nil {
+		b = c.t.newCblock()
+		b.n = n
+		if k > 0 {
+			b.shared = true
+			c.t.branchBlocks[n] = b
+		}
+		if err := c.t.readBlockInto(n, b.data); err != nil {
+			return nil, err
+		}
+	}
+	c.setLevel(k, b)
+	return b.data, nil
+}
+
+// setLevel installs b as the cursor's block at path index k.
+func (c *Cursor) setLevel(k int, b *cblock) {
 	for len(c.bufs) <= k {
 		c.bufs = append(c.bufs, nil)
 	}
-	b := c.bufs[k]
-	if b == nil || b.refs > 1 {
-		if b != nil {
-			b.refs--
-		}
-		b = c.t.newCblock(k)
-		if len(c.bufs) == 0 {
-			// The buffer goes back to the pool when the cursor is garbage.
-			runtime.SetFinalizer(c, (*Cursor).release)
-		}
-		c.bufs[k] = b
+	c.deref(k)
+	c.bufs[k] = b
+}
+
+// deref drops the cursor's reference to its block at level k.
+func (c *Cursor) deref(k int) {
+	if k >= len(c.bufs) || c.bufs[k] == nil {
+		return
 	}
-	if err := c.t.readBlockInto(n, b.data); err != nil {
-		return nil, err
+	old := c.bufs[k]
+	old.refs--
+	c.bufs[k] = nil
+	if old.refs == 0 && !old.shared {
+		leafPool.Put(old)
 	}
-	return b.data, nil
 }
 
 // Clone is GlassCursor::clone(): a new cursor on the same key whose path
@@ -382,12 +431,14 @@ func (c *Cursor) Clone() *Cursor {
 
 // newCblock takes a leaf buffer from the pool (Cursor::init's "new
 // char[block_size + 8]", served from malloc's free lists in libxapian).
-func (t *Table) newCblock(k int) *cblock {
-	if k == 0 {
-		if b, ok := leafPool.Get().(*cblock); ok && cap(b.data) >= t.blockSize {
-			b.refs = 1
-			return b
-		}
+func (t *Table) newCblock() *cblock {
+	if b, ok := leafPool.Get().(*cblock); ok && cap(b.data) >= t.blockSize {
+		// A pooled buffer comes from a table of possibly another block
+		// size: use exactly this table's block of it.
+		b.data = b.data[:t.blockSize]
+		b.refs = 1
+		b.n, b.shared = 0, false
+		return b
 	}
 	return &cblock{data: make([]byte, t.blockSize), refs: 1}
 }
@@ -396,18 +447,10 @@ func (t *Table) newCblock(k int) *cblock {
 // shares it (~Cursor's delete[] data).
 func (c *Cursor) release() {
 	runtime.SetFinalizer(c, nil)
-	if len(c.bufs) == 0 {
-		return
+	for k := range c.bufs {
+		c.deref(k)
 	}
-	b := c.bufs[0]
 	c.bufs = nil
-	if b == nil {
-		return
-	}
-	b.refs--
-	if b.refs == 0 {
-		leafPool.Put(b)
-	}
 }
 
 // BeginMatch marks the start of a match: every posting list opened on the
