@@ -63,7 +63,9 @@ func (s *glassShard) GetUsedDocIDRange() (uint32, uint32) {
 	defer s.unlock()
 	first, l, err := glass.GetUsedDocIDRange(s.postlist)
 	if err != nil {
-		return 1, last
+		// GlassDatabase::get_used_docid_range throws in libxapian; the match
+		// boundary turns the panic into the public error.
+		panic(err)
 	}
 	return first, l
 }
@@ -93,6 +95,9 @@ func (s *glassShard) GetDoclength(did uint32) uint32 {
 	}
 	l, ok := glass.GetDoclength(s.doclenPl, did)
 	if !ok {
+		if err := s.doclenPl.Err(); err != nil {
+			panic(err)
+		}
 		return 0
 	}
 	return l
@@ -103,7 +108,10 @@ func (s *glassShard) GetUniqueTerms(did uint32) uint32 {
 	s.lock()
 	defer s.unlock()
 	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
-	if err != nil || tl.NotPresent() {
+	if err != nil {
+		panic(err)
+	}
+	if tl.NotPresent() {
 		return 0
 	}
 	return tl.GetUniqueTerms()
@@ -115,13 +123,19 @@ func (s *glassShard) GetWdfdocmax(did uint32) uint32 {
 	s.lock()
 	defer s.unlock()
 	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
-	if err != nil || tl.NotPresent() {
+	if err != nil {
+		panic(err)
+	}
+	if tl.NotPresent() {
 		return 0
 	}
 	var maxWdf uint32
 	for {
 		atEnd, err := tl.Next()
-		if err != nil || atEnd {
+		if err != nil {
+			panic(err)
+		}
+		if atEnd {
 			break
 		}
 		if w := tl.GetWDF(); w > maxWdf {
@@ -137,7 +151,7 @@ func (s *glassShard) GetFreqs(term string) (uint32, uint32) {
 	defer s.unlock()
 	f, err := glass.GetFreqs(s.postlist, term)
 	if err != nil {
-		return 0, 0
+		panic(err)
 	}
 	return f.TermFreq, f.CollFreq
 }
@@ -201,7 +215,10 @@ func (s *glassShard) valueManager() *glass.ValueManager {
 func (s *glassShard) GetValueLowerBound(slot uint32) string {
 	s.lock()
 	defer s.unlock()
-	v, _ := s.valueManager().GetValueLowerBound(slot)
+	v, err := s.valueManager().GetValueLowerBound(slot)
+	if err != nil {
+		panic(err)
+	}
 	return v
 }
 
@@ -209,7 +226,10 @@ func (s *glassShard) GetValueLowerBound(slot uint32) string {
 func (s *glassShard) GetValueUpperBound(slot uint32) string {
 	s.lock()
 	defer s.unlock()
-	v, _ := s.valueManager().GetValueUpperBound(slot)
+	v, err := s.valueManager().GetValueUpperBound(slot)
+	if err != nil {
+		panic(err)
+	}
 	return v
 }
 
@@ -217,7 +237,10 @@ func (s *glassShard) GetValueUpperBound(slot uint32) string {
 func (s *glassShard) GetValueFreq(slot uint32) uint32 {
 	s.lock()
 	defer s.unlock()
-	f, _ := s.valueManager().GetValueFreq(slot)
+	f, err := s.valueManager().GetValueFreq(slot)
+	if err != nil {
+		panic(err)
+	}
 	return f
 }
 
@@ -226,7 +249,10 @@ func (s *glassShard) OpenTermList(did uint32) matcher.DocTermListIter {
 	s.lock()
 	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
 	s.unlock()
-	if err != nil || tl.NotPresent() {
+	if err != nil {
+		panic(err)
+	}
+	if tl.NotPresent() {
 		return nil
 	}
 	return &glassTerms{list: tl, lock: s.lock, unlock: s.unlock}

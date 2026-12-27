@@ -164,9 +164,34 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor, owned 
 	var pl *PostList
 	select {
 	case pl = <-postListPool:
-		// Keep the generation (recycle() bumped it): registrations of the
-		// previous incarnation are stale.
-		*pl = PostList{tagBuf: pl.tagBuf[:0], gen: pl.gen}
+		// Reset every field except gen and tagBuf.  gen must not be written:
+		// another match's EndMatch may load it atomically to notice that the
+		// list was recycled (registrations of the previous incarnation are
+		// stale).
+		tagBuf := pl.tagBuf[:0]
+		pl.postlist = nil
+		pl.positions = nil
+		pl.positionList = nil
+		pl.allDocsMode = false
+		pl.term = ""
+		pl.termfreq = 0
+		pl.collfreq = 0
+		pl.haveStarted = false
+		pl.isLastChunk = false
+		pl.isAtEnd = false
+		pl.allDocs = false
+		pl.cursor = nil
+		pl.tag = nil
+		pl.owned = false
+		pl.pooled = false
+		pl.tagBuf = tagBuf
+		pl.pos = 0
+		pl.firstDidInChunk = 0
+		pl.lastDidInChunk = 0
+		pl.did = 0
+		pl.wdf = 0
+		pl.wdfUpperBound = 0
+		pl.err = nil
 	default:
 		pl = &PostList{}
 	}

@@ -465,7 +465,11 @@ func cursorRecycle(c *Cursor) {
 // blockFor is GlassTable::block_to_cursor's read side: the block the cursor
 // already holds at path index k is reused when it is the one wanted.
 func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
+
 	if k < len(c.stack) && c.stack[k].n == n && c.stack[k].p != nil {
+		if levelOf(c.stack[k].p) != k {
+			return nil, fmt.Errorf("%w: %s: block %d has level %d, want %d", ErrCorrupt, c.t.name, n, levelOf(c.stack[k].p), k)
+		}
 		return c.stack[k].p, nil
 	}
 	defer InstrTime(13)()
@@ -479,6 +483,12 @@ func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
 		b := c.t.newCblock()
 		b.n = n
 		if err := c.t.readBlockInto(n, b.data); err != nil {
+			poolPut(b)
+			return nil, err
+		}
+		if levelOf(b.data) != k {
+			err := fmt.Errorf("%w: %s: block %d has level %d, want %d", ErrCorrupt, c.t.name, n, levelOf(b.data), k)
+			poolPut(b)
 			return nil, err
 		}
 		c.setLevel(k, b)
@@ -501,11 +511,26 @@ func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
 		b.n = n
 		if k > 0 {
 			b.shared = true
-			c.t.branchBlocks[n] = b
 		}
 		if err := c.t.readBlockInto(n, b.data); err != nil {
+			// A failed read (a block of a newer revision: DatabaseModifiedError)
+			// must not leave the buffer in the table's shared branch cache:
+			// the cache lookup does not repeat the revision check, so a later
+			// lookup would accept the newer block as part of this snapshot.
+			b.shared = false
+			poolPut(b)
 			return nil, err
 		}
+		if k > 0 {
+			c.t.branchBlocks[n] = b
+		}
+	}
+	// GlassTable::block_to_cursor: "if (j != GET_LEVEL(p)) throw
+	// DatabaseCorruptError".  A block of the wrong level (a stale snapshot
+	// torn by a writer reusing the block, or a corrupt file) must not be
+	// parsed as a branch or leaf.
+	if levelOf(b.data) != k {
+		return nil, fmt.Errorf("%w: %s: block %d has level %d, want %d", ErrCorrupt, c.t.name, n, levelOf(b.data), k)
 	}
 	c.setLevel(k, b)
 	return b.data, nil

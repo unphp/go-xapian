@@ -528,13 +528,13 @@ func (w *Writer) markBlockUnused(blk uint32) {
 	}
 	binary.BigEndian.PutUint32(w.flWrite[fl.flw.c:], blk)
 	fl.flw.c += 4
-	// Keep the read-side buffer coherent with the write-side one so a
-	// following get_block sees the entry just added (libxapian shares the
-	// block buffer between its read and write cursors).
-	if fl.flw.n == fl.fl.n {
-		w.flHave = true
-		w.flRead = append(w.flRead[:0], w.flWrite...)
-	}
+	// A block freed here is free only after this revision is released
+	// (libxapian: "blk is free *after* the current revision gets released"):
+	// it goes into the write-side freelist block flw, which get_block does
+	// not read until the commit advances fl_end past it.  Publishing the
+	// entry to the read-side buffer here would let get_block hand the block
+	// out again within this revision and overwrite a block a reader is
+	// still reading as part of the previous revision.
 	if blkToFree != blkUnused {
 		w.markBlockUnused(blkToFree)
 	}
@@ -556,6 +556,11 @@ func (w *Writer) flCommit(rev uint32) {
 			w.flWrite[i] = 0xff
 		}
 		w.writeFLBlock(fl.flw.n, w.flWrite, rev)
+		if w.flHave && fl.flw.n == fl.fl.n {
+			// GlassFreeList::commit copies the flushed block into the
+			// read-side buffer when both cursors are on the same block.
+			copy(w.flRead, w.flWrite)
+		}
 		w.freelist.flwAppending = true
 		fl.flEnd = fl.flw
 	}

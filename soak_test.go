@@ -206,10 +206,10 @@ func soakCheck(t *testing.T, dir string, nDocs, round int) {
 }
 
 // TestWriteRewriteSoakWithConcurrentReads rewrites the whole corpus several
-// times (open → replace-by-term → commit → close per document, like the PPOS
-// indexer) while reader goroutines keep opening their own handles and
-// searching, and validates the database after every round with glass.Check
-// and libxapian's xapian-check.
+// times (replace-by-term in batches, one open/commit/close per batch) while
+// reader goroutines keep opening their own handles and searching, and
+// validates the database after every round with glass.Check and libxapian's
+// xapian-check.
 //
 // The corpus is large enough (300 documents) for the slot value streams to
 // span many chunks and for docids to cross the truncated branch separator at
@@ -238,6 +238,18 @@ func TestWriteRewriteSoakWithConcurrentReads(t *testing.T) {
 	if v := os.Getenv("XAPIAN_SOAK_READERS"); v != "" {
 		if _, err := fmt.Sscanf(v, "%d", &nReaders); err != nil || nReaders < 1 {
 			t.Fatalf("bad XAPIAN_SOAK_READERS %q", v)
+		}
+	}
+	// One commit per batch of documents in the rewrite rounds.  A reader
+	// handle that a writer overtakes by two revisions can see a block that
+	// was reclaimed and reused (libxapian reports DatabaseCorruptError there
+	// too); batching keeps the window between commits far wider than a
+	// reader's query, so a reader never gets that stale except through a
+	// multi-second pause.
+	batch := 20
+	if v := os.Getenv("XAPIAN_SOAK_BATCH"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &batch); err != nil || batch < 1 {
+			t.Fatalf("bad XAPIAN_SOAK_BATCH %q", v)
 		}
 	}
 	dir := filepath.Join(t.TempDir(), "soak.glass")
@@ -372,36 +384,42 @@ func TestWriteRewriteSoakWithConcurrentReads(t *testing.T) {
 		}(r)
 	}
 
-	// Rewrite rounds: every document is replaced by term; readers run
+	// Rewrite rounds: every document is replaced by term in batches (one
+	// open → replacements → commit → close per batch); readers run
 	// throughout.
 	for round := 0; round < rounds; round++ {
-		for i := 1; i <= nDocs; i++ {
+		for start := 1; start <= nDocs; start += batch {
+			end := start + batch - 1
+			if end > nDocs {
+				end = nDocs
+			}
 			db, err := OpenWritableGlass(dir)
 			if err != nil {
 				t.Fatalf("OpenWritableGlass (round %d): %v", round, err)
 			}
-			doc, err := soakDocument(round, i)
-			if err != nil {
-				db.Close()
-				t.Fatalf("soakDocument: %v", err)
-			}
-			docID, err := db.ReplaceDocumentByTerm(fmt.Sprintf("id_%d", i), doc)
-			if err != nil {
+			for i := start; i <= end; i++ {
+				doc, err := soakDocument(round, i)
+				if err != nil {
+					db.Close()
+					t.Fatalf("soakDocument: %v", err)
+				}
+				docID, err := db.ReplaceDocumentByTerm(fmt.Sprintf("id_%d", i), doc)
+				if err != nil {
+					doc.Close()
+					db.Close()
+					t.Fatalf("ReplaceDocumentByTerm(%d, round %d): %v", i, round, err)
+				}
+				if docID != uint(i) {
+					doc.Close()
+					db.Close()
+					t.Fatalf("ReplaceDocumentByTerm(%d, round %d) = docid %d, want %d", i, round, docID, i)
+				}
 				doc.Close()
-				db.Close()
-				t.Fatalf("ReplaceDocumentByTerm(%d, round %d): %v", i, round, err)
-			}
-			if docID != uint(i) {
-				doc.Close()
-				db.Close()
-				t.Fatalf("ReplaceDocumentByTerm(%d, round %d) = docid %d, want %d", i, round, docID, i)
 			}
 			if err := db.Commit(); err != nil {
-				doc.Close()
 				db.Close()
-				t.Fatalf("Commit(%d, round %d): %v", i, round, err)
+				t.Fatalf("Commit(batch %d..%d, round %d): %v", start, end, round, err)
 			}
-			doc.Close()
 			db.Close()
 		}
 		soakCheck(t, dir, nDocs, round)
