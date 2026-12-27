@@ -13,6 +13,7 @@
 package xapian
 
 import (
+	"errors"
 	"os"
 
 	"github.com/unphp/go-xapian/glass"
@@ -356,7 +357,49 @@ func toMatcherQuery(n *queryNode) *matcher.Query {
 // returns ok=false when the request needs a feature the port does not have
 // yet (collapse key, match spies, non-default BM25 parameters, remote or
 // multi-database handles), so the caller can fall back.
-func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, bool, error) {
+// matchPorted runs the ported matcher and turns a read error the port raises
+// as a panic (libxapian throws Xapian::DatabaseModifiedError here) into an
+// error, so a concurrent writer's commit surfaces as DatabaseModifiedError to
+// the caller, which can reopen and retry.
+func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (ms *MSet, handled bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			e2, ok := r.(error)
+			if !ok {
+				panic(r)
+			}
+			ms, handled, err = nil, true, mapMatcherError(e2)
+			return
+		}
+	}()
+	ms, handled, err = e.matchPortedInner(first, maxItems, allowPruning)
+	if err != nil {
+		err = mapMatcherError(err)
+	}
+	return ms, handled, err
+}
+
+// mapMatcherError is the public error for a glass read error raised during
+// the match (libxapian throws Xapian::DatabaseModifiedError here): the
+// postlist guard reports read errors as raw glass errors, and
+// GlassPostList::init and friends throw (panic here).
+func mapMatcherError(err error) error {
+	if IsTypeError(err, "DatabaseModifiedError") || errors.Is(err, glass.ErrDatabaseModified) {
+		return newError("DatabaseModifiedError", "%v", err)
+	}
+	if errors.Is(err, glass.ErrCorrupt) || errors.Is(err, glass.ErrBadValueKey) ||
+		errors.Is(err, glass.ErrBadPostlistKey) || errors.Is(err, glass.ErrPositionListCorrupt) ||
+		contains(err.Error(), "corrupt") {
+		return newError("DatabaseCorruptError", "%v", err)
+	}
+	var xe *XapianError
+	if errors.As(err, &xe) {
+		return xe
+	}
+	return newError("DatabaseError", "%v", err)
+}
+
+func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MSet, bool, error) {
 	if !portedMatcher || e.topKPruning {
 		if e.keyMaker != nil || e.matchDecider != nil {
 			// The original evaluator of this package's own format has no

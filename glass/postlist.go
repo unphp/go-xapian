@@ -17,6 +17,7 @@ package glass
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 )
 
 // ErrPostlistDataRanOut is report_read_error(nullptr): the tag ended early.
@@ -486,7 +487,9 @@ func (pl *PostList) recycle() {
 		return
 	}
 	pl.pooled = true
-	pl.gen++
+	// gen is read by another match's EndMatch when this list was still
+	// registered there: the read and this increment must be atomic.
+	atomic.AddUint32(&pl.gen, 1)
 	pl.owned = false
 	pl.tag = nil
 	pl.tagBuf = pl.tagBuf[:0]

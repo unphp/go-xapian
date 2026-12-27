@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 )
 
 // ErrDatabaseModified is returned when a read-only handle needs a block that
@@ -208,12 +209,17 @@ func (t *Table) readBlockInto(n uint32, buf []byte) error {
 	if err := t.preadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
 		return fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
 	}
-	if int(buf[4]) == levelFreelist {
-		return fmt.Errorf("glass: %s: block %d is a freelist block", t.name, n)
-	}
+	// A block that was a live block of this snapshot may have been freed by
+	// a newer revision (it is a freelist block now): that is a stale
+	// snapshot, DatabaseModifiedError, not corruption.  libxapian checks the
+	// revision before it looks at anything in the block (block_to_cursor:
+	// "if (REVISION(p) > revision_number) throw_overwritten()").
 	if t.checkRevision && revisionOf(buf) > t.revision {
 		return fmt.Errorf("%w: %s block %d has revision %d, snapshot is revision %d",
 			ErrDatabaseModified, t.name, n, revisionOf(buf), t.revision)
+	}
+	if int(buf[4]) == levelFreelist {
+		return fmt.Errorf("glass: %s: block %d is a freelist block", t.name, n)
 	}
 	return nil
 }
@@ -443,7 +449,9 @@ func newCursor(t *Table) *Cursor {
 }
 
 func cursorRecycle(c *Cursor) {
-	c.gen++
+	// gen is read by another match's EndMatch when this cursor was still
+	// registered there: the read and this increment must be atomic.
+	atomic.AddUint32(&c.gen, 1)
 	c.t = nil
 	c.stack = c.stack[:0]
 	c.path = c.path[:0]
@@ -584,14 +592,14 @@ func (t *Table) EndMatch() {
 	// goroutine's) live list or cursor, so only the current generation is
 	// released.
 	for _, ref := range t.matchPls {
-		if ref.pl.gen == ref.gen {
+		if atomic.LoadUint32(&ref.pl.gen) == ref.gen {
 			ref.pl.Release()
 		}
 	}
 	// release() is idempotent (bufs becomes nil), so the cursors behind the
 	// released lists are skipped at once here.
 	for _, ref := range t.matchCursors {
-		if ref.c.gen == ref.gen {
+		if atomic.LoadUint32(&ref.c.gen) == ref.gen {
 			ref.c.release()
 		}
 	}
