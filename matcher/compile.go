@@ -754,8 +754,9 @@ func (c *OrContext) postlist(termfreqs *TermFreqs, boolOr bool) PostListAndEstim
 		return PostListAndEstimate{Pl: pl, Est: est}
 	}
 	pls := postlistsOf(c.pls)
-	sort.Slice(pls, func(i, j int) bool { return pls[i].GetTermfreq() > pls[j].GetTermfreq() })
-	// Heap::make with ComparePostListTermFreqAscending: a max-heap by termfreq.
+	// Heap::make with ComparePostListTermFreqAscending: the heap keeps the
+	// smallest term frequency at the front, so the two rarest lists are
+	// merged first and the tree stays balanced.
 	heapMakeTermfreq(pls)
 	for {
 		r := pls[0]
@@ -821,7 +822,7 @@ func nthElementByMaxWeight(sub []ctxPostlist, n int) {
 // ── term-frequency heap used by OrContext::postlist ──────────────────────
 
 func heapLessTermfreq(pls []PostList, i, j int) bool {
-	return pls[i].GetTermfreq() > pls[j].GetTermfreq()
+	return pls[i].GetTermfreq() < pls[j].GetTermfreq()
 }
 
 func heapSiftDownTermfreq(pls []PostList, i int) {
