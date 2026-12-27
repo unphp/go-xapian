@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"sync"
 )
 
@@ -50,7 +49,9 @@ const (
 
 // Table is a read-only glass B-tree.
 type Table struct {
-	f          *os.File
+	f *os.File
+	// fdp is f for the pread path (zero when the table has no file).
+	fdp        tableFD
 	blockSize  int
 	level      int
 	root       uint32
@@ -103,6 +104,17 @@ func OpenTable(dir string, tableID int, root RootInfo, revision uint32) (*Table,
 
 // Close releases the underlying file (unless it is shared by a single-file
 // database, whose owner closes it).
+// preadAt reads one block into buf at off through the file descriptor.
+func (t *Table) preadAt(buf []byte, off int64) error {
+	if t.fdp.f == nil {
+		if t.f == nil {
+			return fmt.Errorf("glass: %s: table has no file", t.name)
+		}
+		t.fdp = newTableFD(t.f)
+	}
+	return t.fdp.preadAt(buf, off)
+}
+
 func (t *Table) Close() error {
 	if t.f != nil && !t.noClose {
 		return t.f.Close()
@@ -140,7 +152,7 @@ func (t *Table) readBlock(n uint32) ([]byte, error) {
 		return b, nil
 	}
 	buf := make([]byte, t.blockSize)
-	if _, err := t.f.ReadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
+	if err := t.preadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
 		return nil, fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
 	}
 
@@ -168,6 +180,7 @@ const blockCacheBlocks = 128
 // is allocated per block read).  The file is in the OS page cache after the
 // first read, as it is for libxapian.
 func (t *Table) readBlockInto(n uint32, buf []byte) error {
+	defer InstrTime(0)()
 	if t.reader != nil {
 		b, err := t.reader(n)
 		if err != nil {
@@ -181,7 +194,7 @@ func (t *Table) readBlockInto(n uint32, buf []byte) error {
 		copy(buf, b)
 		return nil
 	}
-	if _, err := t.f.ReadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
+	if err := t.preadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
 		return fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
 	}
 	if int(buf[4]) == levelFreelist {
@@ -201,7 +214,7 @@ func (t *Table) readAnyBlock(n uint32) ([]byte, error) {
 		return b, nil
 	}
 	buf := make([]byte, t.blockSize)
-	if _, err := t.f.ReadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
+	if err := t.preadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
 		return nil, fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
 	}
 	if len(t.blockCache) < 64 {
@@ -349,6 +362,7 @@ func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
 	if k < len(c.stack) && c.stack[k].n == n && c.stack[k].p != nil {
 		return c.stack[k].p, nil
 	}
+	defer InstrTime(13)()
 	// Release the buffer this level held (a shared branch block drops its
 	// reference, a leaf goes back to the pool) unless a clone still shares
 	// it, in which case the reference count keeps it alive.
@@ -423,9 +437,6 @@ func (c *Cursor) Clone() *Cursor {
 			b.refs++
 		}
 	}
-	if len(d.bufs) != 0 {
-		runtime.SetFinalizer(d, (*Cursor).release)
-	}
 	return d
 }
 
@@ -446,7 +457,6 @@ func (t *Table) newCblock() *cblock {
 // release returns the cursor's leaf buffer to the pool once no cursor
 // shares it (~Cursor's delete[] data).
 func (c *Cursor) release() {
-	runtime.SetFinalizer(c, nil)
 	for k := range c.bufs {
 		c.deref(k)
 	}
@@ -517,6 +527,7 @@ func (c *Cursor) Rewind() error {
 // findGE positions the cursor on the first item with (key, component 1) >=
 // (key, 1), or after the end.  It reports whether an exact key match exists.
 func (c *Cursor) findGE(key []byte) (bool, error) {
+	defer InstrTime(3)()
 	c.beforeFirst = false
 	if c.t.fake {
 		c.valid = false
@@ -533,6 +544,15 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	// not already on it ("if (n == C_[j].get_n()) return;"), so the root and
 	// the upper branch blocks are read once per cursor and only a change of
 	// leaf costs a read.  stack[level-j] mirrors the native C[j].
+	// The cursor's previous path is the search hint of each level (C[j].c),
+	// valid only while the level's block is the same (Cursor::init resets c).
+	prev := c.stack
+	hint := func(k int, n uint32) int {
+		if k < len(prev) && prev[k].n == n {
+			return prev[k].c
+		}
+		return -1
+	}
 	L := c.t.level
 	path := c.path[:0]
 	p, err := c.blockFor(L, c.t.root)
@@ -542,7 +562,7 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	path = append(path, cursorLevel{n: c.t.root, p: p})
 	for j := L; j > 0; j-- {
 		top := &path[len(path)-1]
-		top.c = findInBranch(top.p, key)
+		top.c = findInBranch(top.p, key, hint(j, top.n))
 		child := branchItemAt(top.p, top.c).block
 		// stack[j-1] is the native C[j-1] (stack[0] the leaf).
 		cp, err := c.blockFor(j-1, child)
@@ -556,7 +576,9 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	}
 	c.path = path
 	leaf := &path[len(path)-1]
-	idx, exact := findInLeaf(leaf.p, key)
+	instrLeaf := InstrTime(InstrFindInLeaf)
+	idx, exact := findInLeaf(leaf.p, key, hint(0, leaf.n))
+	instrLeaf()
 	leaf.c = idx
 	if truncated {
 		exact = false
@@ -583,32 +605,35 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	return exact, nil
 }
 
-// findInBranch returns the directory index of the last branch item whose
-// key is <= key (ties resolved on the component counter, search component 1).
-func findInBranch(p []byte, key []byte) int {
-	end := dirEnd(p)
-	lo, hi := dirStart, end
-	for hi-lo > 2 {
-		mid := lo + ((hi-lo)/4)*2
-		if branchItemAt(p, mid).compare(key, 1) <= 0 {
-			lo = mid
-		} else {
-			hi = mid
-		}
-	}
-	return lo
-}
-
 // findInLeaf returns the directory offset of the last leaf item <= (key,
 // component 1), and whether that item is an exact match.  Like libxapian's
 // find_in_leaf it returns dirStart-2 when the key precedes every item in the
 // block: a truncated branch separator can route the search to a leaf whose
-// first key is larger than the search key, and the real predecessor then
-// lives in the previous leaf (see the callers, which step back).
-func findInLeaf(p []byte, key []byte) (int, bool) {
+// first key is larger than the search key, and the real predecessor then// findInLeaf is GlassTable::find_in_leaf(p, item, c, exact): the directory
+// entry of the last key <= key; exact reports key itself.  c is the cursor's
+// previous position (-1 for none): a cursor reading forward looks for a key
+// at or after the one it sits on, so the previous position and the next are
+// compared first and bound the search.
+func findInLeaf(p []byte, key []byte, c int) (pos int, exact bool) {
 	end := dirEnd(p)
 	lo, hi := dirStart-2, end // directory entries are at dirStart + 2k
-	exact := false
+	if c >= 0 {
+		if c < end && lo < c {
+			r := leafItemAt(p, c).compare(key, 1)
+			if r == 0 {
+				return c, true
+			}
+			if r < 0 {
+				lo = c
+			}
+		}
+		c += 2
+		if c < end && lo < c {
+			if leafItemAt(p, c).compare(key, 1) > 0 {
+				hi = c
+			}
+		}
+	}
 	for hi-lo > 2 {
 		mid := lo + ((hi-lo)/4)*2
 		if mid < dirStart {
@@ -634,6 +659,36 @@ func findInLeaf(p []byte, key []byte) (int, bool) {
 	return lo, exact
 }
 
+// findInBranch is GlassTable::find_in_branch(p, item, c): the entry pointing
+// at the branch containing key; c is the cursor's previous position (-1 for
+// none), used as a lower bound as in find_in_leaf.
+func findInBranch(p []byte, key []byte, c int) int {
+	end := dirEnd(p)
+	lo, hi := dirStart, end
+	if c >= 0 {
+		if c < end && lo < c {
+			if branchItemAt(p, c).compare(key, 1) <= 0 {
+				lo = c
+			}
+		}
+		c += 2
+		if c < end && lo < c {
+			if branchItemAt(p, c).compare(key, 1) > 0 {
+				hi = c
+			}
+		}
+	}
+	for hi-lo > 2 {
+		mid := lo + ((hi-lo)/4)*2
+		if branchItemAt(p, mid).compare(key, 1) <= 0 {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
 // FindGE positions the cursor on the first item with key >= key and reports
 // whether an exact match exists.  When false the cursor is on the next
 // greater entry (or invalid past the end).
@@ -655,6 +710,7 @@ func (c *Cursor) Key() []byte {
 
 // Next advances to the next key (skipping tag continuation components).
 func (c *Cursor) Next() error {
+	defer InstrTime(2)()
 	if !c.valid && !c.beforeFirst {
 		return nil
 	}
@@ -772,6 +828,7 @@ func (c *Cursor) Tag() ([]byte, error) { return c.TagAppend(nil) }
 // tag of the current key is appended to buf (a posting list keeps one
 // buffer per list instead of allocating per chunk).
 func (c *Cursor) TagAppend(buf []byte) ([]byte, error) {
+	defer InstrTime(4)()
 	if !c.valid {
 		return nil, nil
 	}

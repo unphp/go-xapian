@@ -133,6 +133,8 @@ type PostList struct {
 	// tag is the current chunk's tag; pos is the position of iteration
 	// through it (pos == len(tag) is the native pos == end).
 	tag []byte
+	// owned: opened for the match in progress (Table.BeginMatch).
+	owned bool
 	// tagBuf is the storage behind tag (reused by TagAppend).
 	tagBuf []byte
 	pos    int
@@ -164,6 +166,7 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostL
 	if postlist.matchPls != nil {
 		// Owned by the match in progress (see BeginMatch).
 		postlist.matchPls = append(postlist.matchPls, pl)
+		pl.owned = true
 	}
 	pl.init()
 	return pl
@@ -194,6 +197,9 @@ func (pl *PostList) init() {
 		pl.firstDidInChunk = 0
 		pl.lastDidInChunk = 0
 		pl.wdfUpperBound = 0
+		// At end from the start: the cursor's buffer is not needed
+		// (~GlassPostList of an absent term).
+		pl.releaseCursor()
 		return
 	}
 	tag, err := pl.cursor.TagAppend(pl.tagBuf[:0])
@@ -336,6 +342,7 @@ func (pl *PostList) GetCollfreq() uint32 { return pl.collfreq }
 // nextInChunk moves to the next item in the chunk if possible, returning
 // false at the end of the chunk (GlassPostList::next_in_chunk).
 func (pl *PostList) nextInChunk() bool {
+	defer InstrTime(5)()
 	if pl.pos == len(pl.tag) {
 		return false
 	}
@@ -412,7 +419,7 @@ func (pl *PostList) Next(wMin float64) error {
 	if pl.err != nil {
 		return pl.err
 	}
-	return pl.guard(func() {
+	err := pl.guard(func() {
 		if pl.haveStarted {
 			if !pl.nextInChunk() {
 				pl.nextChunk()
@@ -421,16 +428,33 @@ func (pl *PostList) Next(wMin float64) error {
 			pl.haveStarted = true
 		}
 	})
+	pl.releaseIfEnded()
+	return err
 }
 
 // Release is ~GlassPostList: the list's cursor gives its leaf buffer back
 // to the table's pool.  The list must not be used afterwards.
 func (pl *PostList) Release() {
+	pl.releaseCursor()
+	pl.isAtEnd = true
+}
+
+// releaseCursor returns the cursor's block buffers to the pool.  A list of a
+// match does this as soon as it reaches its end: the PostListTree deletes
+// an exhausted GlassPostList at once (~GlassPostList), and its block goes
+// back to malloc for the next list, not to the end of the match.
+func (pl *PostList) releaseCursor() {
 	if pl.cursor != nil {
 		pl.cursor.release()
 		pl.cursor = nil
 	}
-	pl.isAtEnd = true
+}
+
+// releaseIfEnded is called by the movement methods of a match's list.
+func (pl *PostList) releaseIfEnded() {
+	if pl.owned && pl.isAtEnd {
+		pl.releaseCursor()
+	}
 }
 
 // Err reports the first read error of the list (nil otherwise).
@@ -482,6 +506,7 @@ func (pl *PostList) currentChunkContains(desiredDid uint32) bool {
 // <= desiredDid and the next chunk's starting docid is > desiredDid
 // (GlassPostList::move_to_chunk_containing).
 func (pl *PostList) moveToChunkContaining(desiredDid uint32) {
+	defer InstrTime(8)()
 	_, err := pl.cursor.FindGE(PostlistChunkKey(pl.keyTerm(), desiredDid))
 	if err != nil {
 		pl.isAtEnd = true
@@ -560,11 +585,14 @@ func (pl *PostList) SkipTo(desiredDid uint32, wMin float64) error {
 	if pl.err != nil {
 		return pl.err
 	}
-	return pl.guard(func() { pl.skipTo(desiredDid, wMin) })
+	err := pl.guard(func() { pl.skipTo(desiredDid, wMin) })
+	pl.releaseIfEnded()
+	return err
 }
 
 // skipTo is GlassPostList::skip_to proper.
 func (pl *PostList) skipTo(desiredDid uint32, wMin float64) {
+	defer InstrTime(7)()
 	_ = wMin
 	// We've started now - if we hadn't already, we're already positioned
 	// at start so there's no need to actually do anything.
@@ -698,6 +726,7 @@ func (pl *PostList) Description() string {
 // terms are adjacent.  ok is false when term_ is the doclen list; pl is nil
 // when term_ does not exist.
 func (pl *PostList) OpenNearbyPostList(term string) (nearby *PostList, ok bool) {
+	defer InstrTime(9)()
 	if term == "" {
 		return nil, false
 	}
