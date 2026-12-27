@@ -23,6 +23,8 @@ A **pure-Go, cgo-free reimplementation** of the [../go-xapian](../go-xapian) Xap
 
 ## Parity evidence
 
+> The 2026-12 full audit (32 defects found and fixed, 678 official QueryParser vectors, a 963-query end-to-end differential against libxapian, `-race`, before/after performance) is in [docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md) (Chinese).
+
 1. **Stemming:** differential-tested against libxapian 2.2.1's own `Stem("english")` on **59,258 words → 0 mismatches**. 167 golden vectors extracted from real Xapian are embedded in `stemmer_test.go`, covering every Porter2 rule family (exceptions, steps 0–5, region prefixes, dying/flying-style y-ing specials, -logy handling, short-syllable edges).
 2. **API/semantics:** the original module's full test suite (`xapian_test.go` — indexing, ranked search, BM25 ordering, delete/replace, read-only enforcement, concurrency, TermGenerator, prefixes, value-slot sorting…) passes **verbatim, unmodified**.
 3. **sortable_serialise/unserialise:** byte-for-byte identical to Xapian (±Inf/NaN, negative zero, extremes); oracle hex vectors embedded in tests; the consumer's PHP-parity assertions pass too.

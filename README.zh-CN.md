@@ -24,6 +24,8 @@
 
 ## 等价性验证证据
 
+> 2026-12 的全面审计（发现的 32 个缺陷及修复、678 条官方 QueryParser 向量、963 条查询与 libxapian 的端到端差分、`-race`、性能前后对比）见 [docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md)。
+
 1. **词干提取**：以 libxapian 2.2.1 `Stem("english")`（Snowball 算法）为基准，对 59,258 个英文单词做差分测试——`englishStemmer` **0 不一致**。仓库内嵌 167 条从真实 Xapian 提取的黄金向量回归测试（`stemmer_test.go`），覆盖 Porter2 全部规则族（例外词、step 0–5、区域前缀、dying/flying 类 y-ing 特例、-logy 处理、短音节边界等）。
 2. **API/语义兼容**：原版模块的完整测试套件 `xapian_test.go`（索引、检索、BM25 排名、删改、只读保护、并发、TermGenerator、前缀查询、值槽排序……）**原样复制**后全部通过。
 3. **sortable_serialise/unserialise**：与 Xapian 逐字节一致（含 ±Inf/NaN、负零、极小极大值），oracle 十六进制向量内嵌于测试；`ppos-searchd/indexer` 的 PHP 兼容断言亦通过。
