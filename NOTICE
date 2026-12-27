@@ -23,7 +23,13 @@ copyrights remain with their authors.
     boolweight), the matcher (matcher/ postlist tree, query optimiser,
     local sub-match, postlist tree, matcher loop, ProtoMSet, MSetCmp,
     EstimateOp, the positional and value postlists, collapser.cc,
-    spymaster.h, contiguousalldocspostlist.cc), the query compilation
+    spymaster.h, contiguousalldocspostlist.cc, deciderpostlist.cc,
+    matchtimeout.h), the write side (glass_inverter.{h,cc}, the chunk
+    reader/writer merge of glass_postlist.cc, the value manager's write
+    side, GlassWritableDatabase's document operations and commit,
+    common/io_utils.h io_sync), backends/multi.h, expand/expandweight.{h,cc},
+    api/enquire.cc's decider, key-maker and time-limit setters,
+    api/keymaker.h, the query compilation
     half of api/queryinternal.cc, common/bitstream.cc and
     api/roundestimate.h.  Files carrying this code have a header that
     names the original source file.
