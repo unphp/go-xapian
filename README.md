@@ -167,7 +167,7 @@ streamed to disk as well.
 `OpenRemoteXapianWritable` and `OpenRemoteXapianProg` implement the **client**
 side (`Xapian::RemoteDatabase`).  Queries sent over this protocol are evaluated
 on the server and only the requested page is transferred, exactly as with
-Xapian's own remote backend.  `xapian-remoteserver -xapian [-writable]` exposes a
+Xapian's own remote backend.  `xapian-remoteserver -xapian [-writable]` exposes a A writable server behaves like `xapian-tcpsrv`: every connection opens read-only, a write-access request upgrades only that connection's handle, and a second concurrent writer gets `DatabaseLockError` immediately (the writer lock is non-blocking).
 database through it.
 
 Verified against a locally built libxapian 2.2.1 in both directions:

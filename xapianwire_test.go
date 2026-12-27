@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // startWireServer serves db on a loopback TCP listener in the background and
@@ -412,5 +413,85 @@ func TestWireCollapseAndCutoffRoundTrip(t *testing.T) {
 		if l.GetUncollapsedMatchesEstimated() != r.GetUncollapsedMatchesEstimated() {
 			t.Fatalf("uncollapsed: local %d remote %d", l.GetUncollapsedMatchesEstimated(), r.GetUncollapsedMatchesEstimated())
 		}
+	}
+}
+
+// TestWireServerWritableUpgrade checks the xapian-tcpsrv semantics for
+// writable servers: every connection starts read-only, MSG_WRITEACCESS
+// upgrades only that connection's handle, and the on-disk lock makes a
+// second concurrent writer fail with DatabaseLockError.
+func TestWireServerWritableUpgrade(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "rw.glass")
+	w, err := OpenWritableGlass(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		if _, err := w.AddDocument(wireDoc(t, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	server, err := OpenWritableGlass(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ListenXapianWire takes over (and closes) the writable handle.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	go ListenXapianWire(server, addr)
+	// Wait for the listener.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("server did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	host, port, _ := net.SplitHostPort(addr)
+	ro, err := OpenRemoteXapian(host, atoiPort(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if n, _ := ro.DocCount(); n != 3 {
+		t.Fatalf("read-only connection doccount=%d", n)
+	}
+	writer, err := OpenRemoteXapianWritable(host, atoiPort(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.AddDocument(wireDoc(t, 4)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// A second writer is refused by the on-disk lock.
+	if second, err := OpenRemoteXapianWritable(host, atoiPort(port)); err == nil {
+		second.Close()
+		t.Fatal("second concurrent writer accepted")
+	} else if !IsTypeError(err, "DatabaseLockError") {
+		t.Fatalf("second writer: %v, want DatabaseLockError", err)
+	}
+	// Other read-only connections see the write after Reopen.
+	if changed, err := ro.Reopen(); err != nil || !changed {
+		t.Fatalf("read-only reopen: changed=%v err=%v", changed, err)
+	}
+	if n, _ := ro.DocCount(); n != 4 {
+		t.Fatalf("read-only connection after reopen doccount=%d, want 4", n)
 	}
 }

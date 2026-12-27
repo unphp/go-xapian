@@ -91,7 +91,7 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 
 ### 远程协议（Xapian 线协议兼容）
 
-`ServeXapianWire`、`ServeXapianWireStdio`、`ListenXapianWire` 实现 Xapian 远程协议（版本 47.0，即 `xapian-progsrv`/`xapian-tcpsrv` 的协议）的**服务端**；`OpenRemoteXapian`、`OpenRemoteXapianWritable`、`OpenRemoteXapianProg` 实现**客户端**（`Xapian::RemoteDatabase`）。经此协议发送的查询在服务端执行、只回传请求的结果页，与 Xapian 自带远程后端一致。`xapian-remoteserver -xapian [-writable]` 可直接对外提供该协议。
+`ServeXapianWire`、`ServeXapianWireStdio`、`ListenXapianWire` 实现 Xapian 远程协议（版本 47.0，即 `xapian-progsrv`/`xapian-tcpsrv` 的协议）的**服务端**；`OpenRemoteXapian`、`OpenRemoteXapianWritable`、`OpenRemoteXapianProg` 实现**客户端**（`Xapian::RemoteDatabase`）。经此协议发送的查询在服务端执行、只回传请求的结果页，与 Xapian 自带远程后端一致。`xapian-remoteserver -xapian [-writable]` 可直接对外提供该协议。可写服务器与 `xapian-tcpsrv` 语义相同：每个连接以只读打开，客户端请求写访问时只升级**本连接**的句柄，第二个并发写者立即得到 `DatabaseLockError`（写锁非阻塞）。
 
 已对本地编译的 libxapian 2.2.1 做双向验证：
 

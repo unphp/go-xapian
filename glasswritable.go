@@ -16,7 +16,8 @@ import (
 
 // glassWritableStorage implements storage on a writable glass database.
 type glassWritableStorage struct {
-	db *glass.DB
+	db   *glass.DB
+	path string // database directory (per-connection reopen for the wire server)
 
 	mu sync.RWMutex
 	// readMu serialises concurrent readers of a writable database: the
@@ -48,7 +49,7 @@ func openGlassWritableStorage(path string, create bool) (storage, error) {
 	if err != nil {
 		return nil, mapGlassError(err)
 	}
-	return &glassWritableStorage{db: db, postCache: map[string]*glass.PostingList{},
+	return &glassWritableStorage{db: db, path: path, postCache: map[string]*glass.PostingList{},
 		docCache: map[uint32]*docRecord{}}, nil
 }
 

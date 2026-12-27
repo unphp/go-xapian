@@ -963,7 +963,7 @@ func serveXapianWire(db *Database, rwc io.ReadWriteCloser, shared *sync.Mutex) e
 		return newError("InvalidArgumentError", "ServeXapianWire: nil stream")
 	}
 	defer rwc.Close()
-	s := &wireServer{db: db, conn: newWireConn(rwc), shared: shared}
+	s := &wireServer{db: db, conn: newWireConn(rwc), shared: shared, serverWritable: db.writable}
 	return s.run()
 }
 
@@ -975,40 +975,83 @@ func ServeXapianWireStdio(db *Database) error {
 
 // ListenXapianWire listens on addr and serves native Xapian clients; each
 // connection is handled in its own goroutine.  It returns when Accept fails.
+// Like xapian-tcpsrv, every connection gets its own handle opened
+// read-only; a client requesting write access (MSG_WRITEACCESS) upgrades
+// its own connection to a writable handle, and the on-disk lock makes a
+// second concurrent writer fail with DatabaseLockError.  When db is a
+// writable database with an on-disk path, db is closed before serving (the
+// server itself must not hold the writer lock) and must not be used after
+// this call.
 func ListenXapianWire(db *Database, addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	// Like xapian-tcpsrv (one process per connection), every connection
-	// gets its own read-only handle when the database path is known, so a
-	// MSG_REOPEN from one client never swaps tables under another.  A
-	// writable database (or one without a reopenable path) is shared, and
-	// all access to it is serialised with shared.
+	// Like xapian-tcpsrv (a RemoteServer per connection), every connection
+	// gets its own handle opened read-only, so a MSG_REOPEN from one
+	// client never swaps tables under another.  A client that asks for
+	// write access (MSG_WRITEACCESS) upgrades its own connection to a
+	// writable handle; the on-disk lock makes a second writer fail with
+	// DatabaseLockError, as with libxapian.  Only a database without a
+	// reopenable path (in-memory, composite) is shared, serialised by
+	// shared.
 	var shared sync.Mutex
+	path, reopenable := databasePath(db)
+	serverWritable := db.writable
+	if reopenable && serverWritable {
+		// Like xapian-tcpsrv (which opens the database DB_CREATE_OR_OPEN
+		// only to check it is writable, then closes it before serving),
+		// the server process holds no writer lock: a connection's
+		// MSG_WRITEACCESS opens the writable handle and the on-disk lock
+		// arbitrates between connections.  The caller's writable handle is
+		// released here; it must not be used afterwards.
+		db.Close()
+		ro, err := openServerHandle(path, db, false)
+		if err != nil {
+			return err
+		}
+		defer ro.Close()
+		db = ro
+	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
 		go func(c net.Conn) {
-			h := db
-			if db.writable {
-				_ = serveXapianWire(h, c, &shared)
-				return
-			}
-			if path, ok := databasePath(db); ok {
-				if own, err := Open(path); err == nil {
+			h, sh := db, &shared
+			if reopenable {
+				sh = nil
+				if own, err := openServerHandle(path, db, false); err == nil {
 					h = own
 				}
 			}
-			_ = serveXapianWire(h, c, &shared)
-			if h != db {
-				h.Close()
-			}
+			srv := &wireServer{db: h, conn: newWireConn(c), shared: sh,
+				serverWritable: serverWritable, serverPath: path}
+			defer rwcClose(c)
+			_ = srv.run()
+			srv.closeHandles(db)
 		}(conn)
 	}
+}
+
+// rwcClose closes a connection, ignoring errors.
+func rwcClose(c net.Conn) { _ = c.Close() }
+
+// openServerHandle opens a per-connection handle of the same kind as the
+// server's database in the requested mode.
+func openServerHandle(path string, like *Database, writable bool) (*Database, error) {
+	if like.glass {
+		if writable {
+			return OpenWritableGlass(path)
+		}
+		return OpenGlass(path)
+	}
+	if writable {
+		return OpenWritable(path)
+	}
+	return Open(path)
 }
 
 // databasePath reports the on-disk path of a single on-disk database (glass
@@ -1019,6 +1062,8 @@ func databasePath(db *Database) (string, bool) {
 	case *lockedGlassStorage:
 		return st.dir, true
 	case *diskStorage:
+		return st.path, true
+	case *glassWritableStorage:
 		return st.path, true
 	}
 	return "", false
@@ -1034,6 +1079,12 @@ type wireServer struct {
 	// writable is set once the client requested write access
 	// (MSG_WRITEACCESS); the database handle must be writable for that.
 	writable bool
+	// serverWritable/serverPath describe the server's database: a writable
+	// server lets a connection upgrade its own handle on MSG_WRITEACCESS.
+	serverWritable bool
+	serverPath     string
+	// own tracks the handles this connection opened itself.
+	own []*Database
 }
 
 func (s *wireServer) send(typ byte, body []byte) { _ = s.conn.send(typ, body) }
@@ -1267,12 +1318,44 @@ func (s *wireServer) requireWrite(fn func()) {
 }
 
 func (s *wireServer) msgWriteAccess() {
-	if !s.db.writable {
+	if !s.serverWritable {
 		s.sendError(newError("InvalidOperationError", "Server is read-only"))
 		return
 	}
+	if !s.db.writable {
+		// Upgrade this connection's own handle (RemoteServer::write_access);
+		// the on-disk lock makes a concurrent writer fail like libxapian.
+		w, err := openServerHandle(s.serverPath, s.db, true)
+		if err != nil {
+			s.sendError(err)
+			return
+		}
+		s.own = append(s.own, w)
+		s.db = w
+	}
 	s.writable = true
 	s.msgUpdate()
+}
+
+// closeHandles closes the handles this connection opened (the server's own
+// handle is left alone).
+func (s *wireServer) closeHandles(server *Database) {
+	for _, h := range s.own {
+		h.Close()
+	}
+	if s.db != nil && s.db != server && !containsHandle(s.own, s.db) {
+		s.db.Close()
+	}
+	s.own = nil
+}
+
+func containsHandle(hs []*Database, h *Database) bool {
+	for _, x := range hs {
+		if x == h {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *wireServer) msgUpdate() {
