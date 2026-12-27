@@ -380,6 +380,37 @@ func (t *Table) Cursor() *Cursor {
 // memory).  Only a cursor no list references any more is recycled.
 var cursorPool = make(chan *Cursor, 1024)
 
+// poolTake takes a block buffer of the given size from the free list
+// (allocating when it is empty) and poolRelease hands one back.
+func poolTake(size int) *cblock {
+	select {
+	case b := <-blockPool:
+		if cap(b.data) >= size {
+			b.data = b.data[:size]
+			b.refs = 1
+			b.n, b.shared = 0, false
+			return b
+		}
+		// Too small: drop it and take the next (or allocate).
+		return poolTake(size)
+	default:
+		if InstrOn {
+			InstrCount[InstrPoolMiss]++
+		}
+		return &cblock{data: make([]byte, size), refs: 1}
+	}
+}
+
+func poolRelease(b *cblock) {
+	if InstrOn {
+		InstrCount[InstrPoolGet]++
+	}
+	select {
+	case blockPool <- b:
+	default:
+	}
+}
+
 func newCursor(t *Table) *Cursor {
 	select {
 	case c := <-cursorPool:
@@ -499,36 +530,12 @@ func (c *Cursor) Clone() *Cursor {
 // newCblock takes a leaf buffer from the pool (Cursor::init's "new
 // char[block_size + 8]", served from malloc's free lists in libxapian).
 func (t *Table) newCblock() *cblock {
-	for {
-		select {
-		case b := <-blockPool:
-			if cap(b.data) >= t.blockSize {
-				// A pooled buffer comes from a table of possibly another
-				// block size: use exactly this table's block of it.
-				b.data = b.data[:t.blockSize]
-				b.refs = 1
-				b.n, b.shared = 0, false
-				return b
-			}
-			// Too small for this table: drop it and try the next.
-		default:
-			if InstrOn {
-				InstrCount[InstrPoolMiss]++
-			}
-			return &cblock{data: make([]byte, t.blockSize), refs: 1}
-		}
-	}
+	return poolTake(t.blockSize)
 }
 
 // poolPut returns an unreferenced buffer to the free list.
 func poolPut(b *cblock) {
-	if InstrOn {
-		InstrCount[InstrPoolGet]++
-	}
-	select {
-	case blockPool <- b:
-	default:
-	}
+	poolRelease(b)
 }
 
 // release returns the cursor's leaf buffer to the pool once no cursor

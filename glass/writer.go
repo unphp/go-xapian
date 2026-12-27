@@ -179,6 +179,8 @@ type Writer struct {
 	// tagArena holds copies of chunk tags that could not be returned as a
 	// view into a committed block.
 	tagArena []byte
+	// pooled lists the block pool entries this table holds (returned by Close).
+	pooled []*cblock
 }
 
 // NewWriter opens the table for writing at revision rev+1.  When create is
@@ -249,9 +251,15 @@ func newWriter(shared *os.File, dir string, tableID int, root RootInfo, rev uint
 	if w.maxItemSize > maxItemSize {
 		w.maxItemSize = maxItemSize
 	}
-	w.buffer = make([]byte, w.blockSize)
-	w.splitP = make([]byte, w.blockSize)
-	w.kt = make([]byte, w.blockSize)
+	// GlassTable::set_block_size allocates the work buffers once (zeroed:
+	// zeroed_new); they come from the block pool and go back when the table
+	// closes, so they are cleared here.
+	w.buffer = w.newBlock()
+	clear(w.buffer)
+	w.splitP = w.newBlock()
+	clear(w.splitP)
+	w.kt = w.newBlock()
+	clear(w.kt)
 	// The read-only Table view (used by cursors) must agree with the writer
 	// about the root: a faked root is an empty table.
 	w.Table.fake = root.FakeRoot
@@ -296,8 +304,11 @@ func (w *Writer) readBlock(n uint32) ([]byte, error) {
 	if w.f == nil {
 		return nil, fmt.Errorf("glass: %s: block %d not written yet", w.name, n)
 	}
-	buf := make([]byte, w.blockSize)
+	// block_to_cursor reads into the cursor's own block (C_[j].init allocates
+	// it once): take the buffer from the pool, back when the table closes.
+	buf := w.newBlock()
 	if _, err := w.f.ReadAt(buf, int64(n)*int64(w.blockSize)); err != nil {
+		w.dropBlock(buf)
 		return nil, fmt.Errorf("glass: %s: read block %d: %w", w.name, n, err)
 	}
 	if int(buf[4]) == levelFreelist {
@@ -594,6 +605,7 @@ func (w *Writer) find(key []byte, comp int) (bool, error) {
 	}
 	w.stack = append(w.stack[:0], path...)
 	w.pathBuf = path[:0]
+
 	if truncated {
 		exact = false
 	}
@@ -684,7 +696,25 @@ func (w *Writer) nextItem() bool {
 // modified in place.  (GlassTable::alter)
 func (w *Writer) alter() { w.alterAt(0) }
 
-// alterAt is alter() starting at level j; levels below j are already new.
+// findEntry is GlassCursor::find_entry: like find, but when the key is not
+// present and the descent landed before the first item of a leaf (branch
+// keys are truncated to the bytes that distinguish them, so the entry before
+// the key can be in the previous leaf), step back to it: "C[0].c =
+// DIR_START; prev(C, 0)".  The insertion position of add/del is find's (the
+// leaf a key sorts into), not this one.
+func (w *Writer) findEntry(key []byte, comp int) (bool, error) {
+	found, err := w.find(key, comp)
+	if err != nil || found || len(w.stack) == 0 || w.stack[0].c >= dirStart {
+		return found, err
+	}
+	w.stack[0].c = dirStart
+	if _, err := w.stepBackItem(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// alterAt// alterAt is alter() starting at level j; levels below j are already new.
 //
 // Like GlassTable::alter(), each old-revision block on the path is copied to
 // a fresh block and the parent's pointer to it is updated.  The update is
@@ -729,6 +759,8 @@ func (w *Writer) ensureNew(j int) (uint32, bool) {
 	}
 	w.markBlockUnused(top.n)
 	n := w.getBlockPlain()
+	// The modified block is the cursor level's own buffer (C_[j].p): take
+	// it from the pool rather than allocating; Close returns it.
 	cp := append([]byte(nil), top.p...)
 	setRevision(cp, w.newRev)
 	w.dirty[n] = cp
@@ -1503,10 +1535,39 @@ func (w *Writer) Commit(rev uint32) (RootInfo, []writtenBlock, error) {
 
 // Close flushes nothing; it releases the file handle.
 func (w *Writer) Close() error {
+	w.releaseBlocks()
 	if w.f == nil || w.noClose {
 		return nil
 	}
 	return w.f.Close()
+}
+
+// newBlock is the writer's block buffer allocation (C_[j].init(block_size)):
+// from the shared pool, remembered so Close can return it.
+func (w *Writer) newBlock() []byte {
+	b := poolTake(w.blockSize)
+	w.pooled = append(w.pooled, b)
+	return b.data
+}
+
+// dropBlock returns a block taken and not kept (a failed read).
+func (w *Writer) dropBlock(buf []byte) {
+	for i := len(w.pooled) - 1; i >= 0; i-- {
+		if &w.pooled[i].data[0] == &buf[0] {
+			poolRelease(w.pooled[i])
+			w.pooled = append(w.pooled[:i], w.pooled[i+1:]...)
+			return
+		}
+	}
+}
+
+// releaseBlocks returns every pooled block of the table (~GlassTable deletes
+// blockcur, buffer and the cursor's C[]).
+func (w *Writer) releaseBlocks() {
+	for _, b := range w.pooled {
+		poolRelease(b)
+	}
+	w.pooled = nil
 }
 
 // zlibCompress compresses tag with raw deflate; it reports false when the

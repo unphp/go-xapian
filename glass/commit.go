@@ -680,15 +680,9 @@ func (db *DB) writeRevision() error {
 	v.Revision = newRev
 	v.Roots = roots
 	data := v.Serialise()
-	// Write table files durably, then the version file atomically.
-	for _, w := range db.writers {
-		if w.f == nil {
-			continue // empty table, no file yet
-		}
-		if err := ioSync(w.f); err != nil {
-			return err
-		}
-	}
+	// GlassVersion::sync is libxapian's commit point: only the version file
+	// is synced (io_sync(fd_to_close)); the table files never are, they were
+	// written before it (GlassVersion::write, then rename).
 	// libxapian creates a table file only once a lazy table has content,
 	// but the non-lazy tables (postlist, termlist) always have a file, even
 	// when empty; make sure one exists for databases created before this was

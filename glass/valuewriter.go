@@ -90,7 +90,7 @@ func (u *valueUpdater) update(did uint32, value string) error {
 	if u.lastAllowedDid == 0 {
 		u.lastAllowedDid = GlassMaxDocID
 		u.newFirstDid = 0
-		found, err := u.table.find(ValueChunkKey(u.slot, did), 1)
+		found, err := u.table.findEntry(ValueChunkKey(u.slot, did), 1)
 		if err != nil {
 			return err
 		}
