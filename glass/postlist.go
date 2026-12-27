@@ -133,8 +133,10 @@ type PostList struct {
 	// tag is the current chunk's tag; pos is the position of iteration
 	// through it (pos == len(tag) is the native pos == end).
 	tag []byte
-	// owned: opened for the match in progress (Table.BeginMatch).
-	owned bool
+	// owned: opened for the match in progress (Table.BeginMatch); pooled:
+	// sitting in postListPool.
+	owned  bool
+	pooled bool
 	// tagBuf is the storage behind tag (reused by TagAppend).
 	tagBuf []byte
 	pos    int
@@ -155,14 +157,19 @@ type PostList struct {
 // newPostList is GlassPostList::GlassPostList(this_db, term, keep_reference)
 // followed by init().  The cursor is created on the postlist table.
 func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostList {
-	pl := &PostList{
-		postlist:  postlist,
-		positions: positions,
-		term:      term,
-		isAtEnd:   false,
-		allDocs:   term == "",
-		cursor:    cursor,
+	var pl *PostList
+	select {
+	case pl = <-postListPool:
+		*pl = PostList{tagBuf: pl.tagBuf[:0]}
+	default:
+		pl = &PostList{}
 	}
+	pl.pooled = false
+	pl.postlist = postlist
+	pl.positions = positions
+	pl.term = term
+	pl.allDocs = term == ""
+	pl.cursor = cursor
 	if postlist.matchPls != nil {
 		// Owned by the match in progress (see BeginMatch).
 		postlist.matchPls = append(postlist.matchPls, pl)
@@ -442,6 +449,7 @@ func (pl *PostList) Release() {
 		pl.positionList = nil
 	}
 	pl.isAtEnd = true
+	pl.recycle()
 }
 
 // releaseCursor returns the cursor's block buffers to the pool.  A list of a
@@ -451,7 +459,29 @@ func (pl *PostList) Release() {
 func (pl *PostList) releaseCursor() {
 	if pl.cursor != nil {
 		pl.cursor.release()
+		cursorRecycle(pl.cursor)
 		pl.cursor = nil
+	}
+}
+
+// postListPool is malloc's free list for posting lists (new GlassPostList /
+// delete pl): a released list keeps its tag buffer for the next.
+var postListPool = make(chan *PostList, 256)
+
+// recycle puts a released list back (once: the pool drops a second copy).
+func (pl *PostList) recycle() {
+	if pl.pooled {
+		return
+	}
+	pl.pooled = true
+	pl.owned = false
+	pl.tag = nil
+	pl.tagBuf = pl.tagBuf[:0]
+	pl.err = nil
+	select {
+	case postListPool <- pl:
+	default:
+		pl.pooled = false
 	}
 }
 

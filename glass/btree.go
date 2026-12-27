@@ -367,11 +367,43 @@ type cblock struct {
 
 // Cursor returns a new unpositioned cursor.
 func (t *Table) Cursor() *Cursor {
-	c := &Cursor{t: t}
+	c := newCursor(t)
 	if t.matchCursors != nil {
 		t.matchCursors = append(t.matchCursors, c)
 	}
 	return c
+}
+
+// cursorPool is malloc's free list for cursors: a cursor whose owner is done
+// with it keeps its path, block-list and scratch capacities for the next one
+// (new GlassCursor allocates C[] each time; malloc hands back the same
+// memory).  Only a cursor no list references any more is recycled.
+var cursorPool = make(chan *Cursor, 1024)
+
+func newCursor(t *Table) *Cursor {
+	select {
+	case c := <-cursorPool:
+		c.t = t
+		c.stack = c.stack[:0]
+		c.path = c.path[:0]
+		c.bufs = c.bufs[:0]
+		c.valid = false
+		c.beforeFirst = false
+		return c
+	default:
+		return &Cursor{t: t}
+	}
+}
+
+func cursorRecycle(c *Cursor) {
+	c.t = nil
+	c.stack = c.stack[:0]
+	c.path = c.path[:0]
+	c.bufs = c.bufs[:0]
+	select {
+	case cursorPool <- c:
+	default:
+	}
 }
 
 // blockFor is GlassTable::block_to_cursor's read side: the block the cursor
@@ -449,7 +481,10 @@ func (c *Cursor) deref(k int) {
 // shares this cursor's block buffers (so a find that stays in the same
 // branch blocks, as open_nearby_postlist's does, reads nothing).
 func (c *Cursor) Clone() *Cursor {
-	d := &Cursor{t: c.t, stack: append([]cursorLevel(nil), c.stack...), bufs: append([]*cblock(nil), c.bufs...), valid: c.valid}
+	d := newCursor(c.t)
+	d.stack = append(d.stack, c.stack...)
+	d.bufs = append(d.bufs, c.bufs...)
+	d.valid = c.valid
 	for _, b := range d.bufs {
 		if b != nil {
 			b.refs++
