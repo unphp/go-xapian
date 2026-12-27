@@ -1,0 +1,702 @@
+// Copyright (C) 1999,2000,2001 BrightStation PLC
+// Copyright (C) 2002 Ananova Ltd
+// Copyright (C) 2002-2024 Olly Betts
+// Copyright (C) 2007,2009 Lemur Consulting Ltd
+// Copyright (C) 2026 unphp (Go port).
+//
+// Ported from xapian-core 2.2.1: backends/glass/glass_postlist.h,
+// backends/glass/glass_postlist.cc (read side: GlassPostList,
+// GlassPostListTable::get_freqs/get_doclength/document_exists/
+// get_used_docid_range).  The write side (merge_changes,
+// PostlistChunkWriter, get_chunk) is ported in writer.go and postlist_merge.go.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
+package glass
+
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrPostlistDataRanOut is report_read_error(nullptr): the tag ended early.
+var ErrPostlistDataRanOut = errors.New("glass: Data ran out unexpectedly when reading posting list")
+
+// ErrPostlistValueTooLarge is report_read_error(pos): a varint did not fit.
+var ErrPostlistValueTooLarge = errors.New("glass: Value in posting list too large")
+
+// GlassMaxDocID is GLASS_MAX_DOCID, the largest document id glass can store.
+const GlassMaxDocID = ^uint32(0)
+
+// reportReadError mirrors report_read_error.  The Reader reports a single
+// CorruptError for both native cases ("data ran out" and "value too large");
+// its message says which.
+func reportReadError(r *Reader) error {
+	if err := r.Err(); err != nil {
+		return err
+	}
+	return ErrPostlistDataRanOut
+}
+
+func postlistCorrupt(term string, msg string) error {
+	return fmt.Errorf("glass: %w: Unexpected end of posting list for '%s' (%s)", ErrCorrupt, term, msg)
+}
+
+// getTermFromKey reads a term from a postlist key
+// (get_term_from_key: unpack_string_preserving_sort).
+func getTermFromKey(key []byte, pos *int) (string, bool) {
+	r := NewReader(key[*pos:])
+	term := r.StringPreservingSort()
+	if r.Err() != nil {
+		return "", false
+	}
+	*pos += r.Pos()
+	return term, true
+}
+
+// checkTermInKeyLite reports whether the key at *pos belongs to the postlist
+// of term (check_term_in_key_lite).  The empty term is the doclen list,
+// keyed "\0\xe0".
+func checkTermInKeyLite(key []byte, pos *int, term string) bool {
+	termInKey := ""
+	if len(key)-*pos >= 2 && key[*pos] == 0 && key[*pos+1] == 0xe0 {
+		*pos += 2
+	} else {
+		var ok bool
+		if termInKey, ok = getTermFromKey(key, pos); !ok {
+			return false
+		}
+	}
+	// This should only fail if the postlist doesn't exist at all.
+	return termInKey == term
+}
+
+func checkTermInKey(key []byte, pos *int, term string) bool {
+	if *pos == len(key) {
+		return false
+	}
+	return checkTermInKeyLite(key, pos, term)
+}
+
+// PostList is the posting list of one term in a glass postlist table
+// (class GlassPostList : public LeafPostList).
+//
+// The format of a postlist is:
+//
+//	Split into chunks.  Key for first chunk is the termname (encoded as
+//	length : name).  Key for subsequent chunks is the same, followed by the
+//	document ID of the first document in the chunk (encoded as length of
+//	representation in first byte, and then docid).
+//
+//	A chunk (except for the first chunk) contains:
+//
+//	1)  bool - true if this is the last chunk.
+//	2)  difference between final docid in chunk and first docid.
+//	3)  wdf for the first item.
+//	4)  increment in docid to next item, followed by wdf for the item.
+//	5)  (4) repeatedly.
+//
+//	The first chunk begins with the number of entries, the collection
+//	frequency, then the docid of the first document, then has the header of a
+//	standard chunk.
+//
+// A PostList owns one B-tree cursor; it is not safe for concurrent use.
+type PostList struct {
+	// postlist is the table being read (this_db->postlist_table); positions
+	// is this_db->position_table, used by ReadPositionList.
+	postlist  *Table
+	positions *Table
+
+	term     string
+	termfreq uint32
+	collfreq uint32
+
+	// haveStarted is whether we've started reading the list yet.
+	haveStarted bool
+	// isLastChunk is true if this is the last chunk.
+	isLastChunk bool
+	// isAtEnd is whether we've run off the end of the list yet.
+	isAtEnd bool
+	// allDocs is true for the PostList of the doc lengths (term ""), which
+	// is keyed "\0\xe0" instead of by term.
+	allDocs bool
+
+	cursor *Cursor
+
+	// tag is the current chunk's tag; pos is the position of iteration
+	// through it (pos == len(tag) is the native pos == end).
+	tag []byte
+	pos int
+
+	firstDidInChunk uint32
+	lastDidInChunk  uint32
+
+	did uint32
+	wdf uint32
+
+	wdfUpperBound uint32
+}
+
+// newPostList is GlassPostList::GlassPostList(this_db, term, keep_reference)
+// followed by init().  The cursor is created on the postlist table.
+func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostList {
+	pl := &PostList{
+		postlist:  postlist,
+		positions: positions,
+		term:      term,
+		isAtEnd:   false,
+		allDocs:   term == "",
+		cursor:    cursor,
+	}
+	pl.init()
+	return pl
+}
+
+// OpenPostList opens the posting list of term (GlassDatabase::open_post_list
+// for a term that exists; a missing term yields a list that is at_end with
+// termfreq 0, exactly as GlassPostList::init does).
+func OpenPostList(postlist, positions *Table, term string) *PostList {
+	return newPostList(postlist, positions, term, postlist.Cursor())
+}
+
+// init positions the list on the first entry of the first chunk
+// (GlassPostList::init).
+func (pl *PostList) init() {
+	key := PostlistKey(pl.term)
+	exact, err := pl.cursor.FindGE(key)
+	if err != nil || !exact {
+		// postlist for term not found
+		pl.termfreq = 0
+		pl.collfreq = 0
+		pl.isAtEnd = true
+		pl.tag = nil
+		pl.pos = 0
+		pl.firstDidInChunk = 0
+		pl.lastDidInChunk = 0
+		pl.wdfUpperBound = 0
+		return
+	}
+	tag, err := pl.cursor.Tag()
+	if err != nil {
+		pl.isAtEnd = true
+		return
+	}
+	pl.tag = tag
+	pl.pos = 0
+
+	pl.did = pl.readStartOfFirstChunk(&pl.termfreq, &pl.collfreq)
+	pl.firstDidInChunk = pl.did
+	pl.lastDidInChunk = pl.readStartOfChunk(pl.firstDidInChunk, &pl.isLastChunk)
+	pl.readWDF(&pl.wdf)
+	// This works even if there's only one entry (when wdf == collfreq)
+	// or when collfreq is 0 (=> wdf is 0 too).  However it if this is
+	// a doclen list (term.empty()) then collfreq is 0 and "wdf" is the
+	// length of the first document.  We don't use wdf_upper_bound in
+	// this case so just set it to 0 and avoid unsigned overflow.
+	if pl.term == "" {
+		pl.wdfUpperBound = 0
+	} else {
+		pl.wdfUpperBound = maxUint32(pl.collfreq-pl.wdf, pl.wdf)
+	}
+}
+
+// readStartOfFirstChunk reads the term frequency, collection frequency and
+// the first docid of the first chunk (read_start_of_first_chunk).  A nil
+// pointer is not filled in.
+func (pl *PostList) readStartOfFirstChunk(termfreq, collfreq *uint32) uint32 {
+	ReadFreqs(pl.tag, &pl.pos, termfreq, collfreq)
+	r := NewReader(pl.tag[pl.pos:])
+	did := uint32(r.Uint())
+	if r.Err() != nil {
+		pl.readError(r)
+	}
+	pl.pos += r.Pos()
+	return did + 1
+}
+
+// readStartOfChunk reads the is-last flag and the last docid of a chunk
+// (read_start_of_chunk).
+func (pl *PostList) readStartOfChunk(firstDidInChunk uint32, isLastChunk *bool) uint32 {
+	r := NewReader(pl.tag[pl.pos:])
+	*isLastChunk = r.Bool()
+	increaseToLast := uint32(r.Uint())
+	if r.Err() != nil {
+		pl.readError(r)
+	}
+	pl.pos += r.Pos()
+	return firstDidInChunk + increaseToLast
+}
+
+// readDidIncrease advances did by the next delta (read_did_increase).
+func (pl *PostList) readDidIncrease(did *uint32) {
+	r := NewReader(pl.tag[pl.pos:])
+	inc := uint32(r.Uint())
+	if r.Err() != nil {
+		pl.readError(r)
+	}
+	pl.pos += r.Pos()
+	*did += inc + 1
+}
+
+// readWDF reads the wdf of the current entry (read_wdf); nil skips it.
+func (pl *PostList) readWDF(wdf *uint32) {
+	r := NewReader(pl.tag[pl.pos:])
+	v := uint32(r.Uint())
+	if r.Err() != nil {
+		pl.readError(r)
+	}
+	pl.pos += r.Pos()
+	if wdf != nil {
+		*wdf = v
+	}
+}
+
+// readError mirrors report_read_error, which throws.
+func (pl *PostList) readError(r *Reader) {
+	panic(reportReadError(r))
+}
+
+// ReadFreqs reads the term frequency and collection frequency at the start of
+// a first chunk (GlassPostList::read_freqs).  pos is advanced.
+func ReadFreqs(tag []byte, pos *int, termfreq, collfreq *uint32) {
+	r := NewReader(tag[*pos:])
+	tf := uint32(r.Uint())
+	cf := uint32(r.Uint())
+	if r.Err() != nil {
+		panic(reportReadError(r))
+	}
+	*pos += r.Pos()
+	if termfreq != nil {
+		*termfreq = tf
+	}
+	if collfreq != nil {
+		*collfreq = cf
+	}
+}
+
+// Term returns the term (LeafPostList::get_term).
+func (pl *PostList) Term() string { return pl.term }
+
+// GetTermfreq returns the number of documents in the list
+// (PostList::get_termfreq).
+func (pl *PostList) GetTermfreq() uint32 { return pl.termfreq }
+
+// GetCollfreq returns the collection frequency (LeafPostList::get_collfreq).
+func (pl *PostList) GetCollfreq() uint32 { return pl.collfreq }
+
+// nextInChunk moves to the next item in the chunk if possible, returning
+// false at the end of the chunk (GlassPostList::next_in_chunk).
+func (pl *PostList) nextInChunk() bool {
+	if pl.pos == len(pl.tag) {
+		return false
+	}
+	pl.readDidIncrease(&pl.did)
+	pl.readWDF(&pl.wdf)
+	// Either not at last doc in chunk, or pos == end, but not both.
+	if pl.did > pl.lastDidInChunk || (pl.did == pl.lastDidInChunk && pl.pos != len(pl.tag)) ||
+		(pl.pos == len(pl.tag) && pl.did != pl.lastDidInChunk) {
+		panic(postlistCorrupt(pl.term, "chunk did range"))
+	}
+	return true
+}
+
+// nextChunk moves to the next chunk, setting isAtEnd when there is none
+// (GlassPostList::next_chunk).
+func (pl *PostList) nextChunk() {
+	if pl.isLastChunk {
+		pl.isAtEnd = true
+		return
+	}
+	if err := pl.cursor.Next(); err != nil {
+		pl.isAtEnd = true
+		panic(err)
+	}
+	if !pl.cursor.Valid() {
+		pl.isAtEnd = true
+		panic(postlistCorrupt(pl.term, "no further chunk"))
+	}
+	key := pl.cursor.Key()
+	keypos := 0
+	// Check we're still in same postlist
+	kterm := pl.keyTerm()
+	if !checkTermInKeyLite(key, &keypos, kterm) {
+		pl.isAtEnd = true
+		panic(postlistCorrupt(pl.term, "next key is another postlist"))
+	}
+	newdid, ok := unpackUintPreservingSort(key, &keypos)
+	if !ok {
+		panic(ErrPostlistValueTooLarge)
+	}
+	if newdid <= pl.did {
+		pl.isAtEnd = true
+		panic(fmt.Errorf("glass: %w: Document ID in new chunk of postlist (%d) is not greater than final document ID in previous chunk (%d)",
+			ErrCorrupt, newdid, pl.did))
+	}
+	pl.did = newdid
+
+	tag, err := pl.cursor.Tag()
+	if err != nil {
+		pl.isAtEnd = true
+		panic(err)
+	}
+	pl.tag = tag
+	pl.pos = 0
+
+	pl.firstDidInChunk = pl.did
+	pl.lastDidInChunk = pl.readStartOfChunk(pl.firstDidInChunk, &pl.isLastChunk)
+	pl.readWDF(&pl.wdf)
+}
+
+// keyTerm is the term component of continuation keys: the doclen list is
+// keyed by the empty term (all_docs ? string_view() : term).
+func (pl *PostList) keyTerm() string {
+	if pl.allDocs {
+		return ""
+	}
+	return pl.term
+}
+
+// Next moves to the next document (GlassPostList::next).  The first call
+// yields the first entry.  wMin is unused for leaf lists.
+func (pl *PostList) Next(wMin float64) error {
+	_ = wMin
+	if pl.haveStarted {
+		if !pl.nextInChunk() {
+			pl.nextChunk()
+		}
+	} else {
+		pl.haveStarted = true
+	}
+	return nil
+}
+
+// AtEnd reports whether we're off the end of the list (GlassPostList::at_end).
+func (pl *PostList) AtEnd() bool { return pl.isAtEnd }
+
+// GetDocID returns the current docid; AtEnd must be false.
+func (pl *PostList) GetDocID() uint32 { return pl.did }
+
+// GetWDF returns the within-document frequency of the term in the current
+// document (for the doclen list, the document length).
+func (pl *PostList) GetWDF() uint32 { return pl.wdf }
+
+// currentChunkContains reports whether desiredDid lies in the range covered
+// by the current chunk (GlassPostList::current_chunk_contains).
+func (pl *PostList) currentChunkContains(desiredDid uint32) bool {
+	return desiredDid >= pl.firstDidInChunk && desiredDid <= pl.lastDidInChunk
+}
+
+// moveToChunkContaining moves to the chunk whose starting docid is
+// <= desiredDid and the next chunk's starting docid is > desiredDid
+// (GlassPostList::move_to_chunk_containing).
+func (pl *PostList) moveToChunkContaining(desiredDid uint32) {
+	_, err := pl.cursor.FindGE(PostlistChunkKey(pl.keyTerm(), desiredDid))
+	if err != nil {
+		pl.isAtEnd = true
+		panic(err)
+	}
+	key := pl.cursor.Key()
+	keypos := 0
+	// Check we're still in same postlist
+	if !checkTermInKeyLite(key, &keypos, pl.keyTerm()) {
+		// This should only happen if the postlist doesn't exist at all.
+		pl.isAtEnd = true
+		pl.isLastChunk = true
+		return
+	}
+	pl.isAtEnd = false
+
+	tag, err := pl.cursor.Tag()
+	if err != nil {
+		pl.isAtEnd = true
+		panic(err)
+	}
+	pl.tag = tag
+	pl.pos = 0
+
+	if keypos == len(key) {
+		// In first chunk
+		pl.did = pl.readStartOfFirstChunk(nil, nil)
+	} else {
+		// In normal chunk
+		did, ok := unpackUintPreservingSort(key, &keypos)
+		if !ok {
+			panic(ErrPostlistValueTooLarge)
+		}
+		pl.did = did
+	}
+
+	pl.firstDidInChunk = pl.did
+	pl.lastDidInChunk = pl.readStartOfChunk(pl.firstDidInChunk, &pl.isLastChunk)
+	pl.readWDF(&pl.wdf)
+
+	// Possible, since desired_did might be after end of this chunk and before
+	// the next.
+	if desiredDid > pl.lastDidInChunk {
+		pl.nextChunk()
+	}
+}
+
+// moveForwardInChunkToAtLeast scans forward in the current chunk for
+// desiredDid, returning false if the end of the chunk is reached
+// (GlassPostList::move_forward_in_chunk_to_at_least).
+func (pl *PostList) moveForwardInChunkToAtLeast(desiredDid uint32) bool {
+	if pl.did >= desiredDid {
+		return true
+	}
+	if desiredDid <= pl.lastDidInChunk {
+		for pl.pos != len(pl.tag) {
+			pl.readDidIncrease(&pl.did)
+			if pl.did >= desiredDid {
+				pl.readWDF(&pl.wdf)
+				return true
+			}
+			// It's faster to just skip over the wdf than to decode it.
+			pl.readWDF(nil)
+		}
+		// If we hit the end of the chunk then last_did_in_chunk must be wrong.
+		panic(postlistCorrupt(pl.term, "did past last_did_in_chunk"))
+	}
+	pl.pos = len(pl.tag)
+	return false
+}
+
+// SkipTo moves to the next document with docid >= desiredDid
+// (GlassPostList::skip_to).
+func (pl *PostList) SkipTo(desiredDid uint32, wMin float64) error {
+	_ = wMin
+	// We've started now - if we hadn't already, we're already positioned
+	// at start so there's no need to actually do anything.
+	pl.haveStarted = true
+
+	// Don't skip back, and don't need to do anything if already there.
+	if pl.isAtEnd || desiredDid <= pl.did {
+		return nil
+	}
+
+	// Move to correct chunk
+	if !pl.currentChunkContains(desiredDid) {
+		pl.moveToChunkContaining(desiredDid)
+		// Might be at_end now, so we need to check before trying to move
+		// forward in chunk.
+		if pl.isAtEnd {
+			return nil
+		}
+	}
+
+	// Move to correct position in chunk
+	if !pl.moveForwardInChunkToAtLeast(desiredDid) {
+		panic(postlistCorrupt(pl.term, "skip_to past end of chunk"))
+	}
+	return nil
+}
+
+// JumpTo is used for looking up doclens: it moves to desiredDid and reports
+// whether that docid has an entry (GlassPostList::jump_to).
+func (pl *PostList) JumpTo(desiredDid uint32) bool {
+	// We've started now - if we hadn't already, we're already positioned
+	// at start so there's no need to actually do anything.
+	pl.haveStarted = true
+
+	// If the list is empty, give up right away.
+	if pl.tag == nil {
+		return false
+	}
+
+	// Move to correct chunk, or reload the current chunk to go backwards in it
+	if pl.isAtEnd || !pl.currentChunkContains(desiredDid) || desiredDid < pl.did {
+		// Clear is_at_end flag since we can rewind.
+		pl.isAtEnd = false
+
+		pl.moveToChunkContaining(desiredDid)
+		// Might be at_end now, so we need to check before trying to move
+		// forward in chunk.
+		if pl.isAtEnd {
+			return false
+		}
+	}
+
+	// Move to correct position in chunk.
+	if !pl.moveForwardInChunkToAtLeast(desiredDid) {
+		return false
+	}
+	return desiredDid == pl.did
+}
+
+// GetDocIDRange returns the first docid of the list and the last docid of the
+// last chunk (0 when unknown because the last chunk was never read, or for an
+// empty list) (GlassPostList::get_docid_range).
+func (pl *PostList) GetDocIDRange() (first, last uint32) {
+	if pl.tag == nil {
+		last = 0
+		return 0, 0
+	}
+	first = pl.firstDidInChunk
+	if pl.isLastChunk {
+		last = pl.lastDidInChunk
+	}
+	return first, last
+}
+
+// GetWDFUpperBound returns an upper bound on the wdf in this list
+// (GlassPostList::get_wdf_upper_bound; not meaningful for the doclen list).
+func (pl *PostList) GetWDFUpperBound() uint32 { return pl.wdfUpperBound }
+
+// Description is GlassPostList::get_description.
+func (pl *PostList) Description() string {
+	return fmt.Sprintf("%s:%d", pl.term, pl.termfreq)
+}
+
+// OpenNearbyPostList opens the postlist of term_ reusing this list's cursor
+// position (GlassPostList::open_nearby_postlist): the new list starts a
+// cursor at the current key, which is cheaper than a root descent when the
+// terms are adjacent.  ok is false when term_ is the doclen list; pl is nil
+// when term_ does not exist.
+func (pl *PostList) OpenNearbyPostList(term string) (nearby *PostList, ok bool) {
+	if term == "" {
+		return nil, false
+	}
+	// cursor->clone(): a new cursor positioned on the current key.
+	c := pl.postlist.Cursor()
+	if key := pl.cursor.Key(); key != nil {
+		if _, err := c.FindGE(key); err != nil {
+			c = pl.postlist.Cursor()
+		}
+	}
+	nearby = newPostList(pl.postlist, pl.positions, term, c)
+	if nearby.GetTermfreq() == 0 {
+		return nil, true
+	}
+	return nearby, true
+}
+
+// PostlistFreqs are the statistics of one term (GlassPostListTable::get_freqs).
+type PostlistFreqs struct {
+	TermFreq uint32
+	CollFreq uint32
+	WdfUB    uint32
+}
+
+// GetFreqs returns the frequencies for a term
+// (GlassPostListTable::get_freqs); a missing term reports zeros.
+func GetFreqs(postlist *Table, term string) (PostlistFreqs, error) {
+	var f PostlistFreqs
+	tag, found, err := postlist.Get(PostlistKey(term))
+	if err != nil {
+		return f, err
+	}
+	if !found {
+		return f, nil
+	}
+	pos := 0
+	ReadFreqs(tag, &pos, &f.TermFreq, &f.CollFreq)
+	if f.CollFreq == 0 || f.TermFreq == 1 {
+		f.WdfUB = f.CollFreq
+		return f, nil
+	}
+	r := NewReader(tag[pos:])
+	did := uint32(r.Uint())
+	if r.Err() != nil {
+		return f, reportReadError(r)
+	}
+	pos += r.Pos()
+	tmp := &PostList{tag: tag, pos: pos, term: term}
+	startOfChunk := pos
+	lastDid := tmp.readStartOfChunk(did+1, new(bool))
+	_ = lastDid
+	var firstWdf uint32
+	tmp.readWDF(&firstWdf)
+	_ = startOfChunk
+	f.WdfUB = maxUint32(f.CollFreq-firstWdf, firstWdf)
+	return f, nil
+}
+
+// GetDoclength returns the length of document did through the table's cached
+// doclen postlist (GlassPostListTable::get_doclength).
+func GetDoclength(doclenPl *PostList, did uint32) (uint32, bool) {
+	if !doclenPl.JumpTo(did) {
+		return 0, false
+	}
+	return doclenPl.GetWDF(), true
+}
+
+// DocumentExists checks whether document did has a length entry
+// (GlassPostListTable::document_exists).
+func DocumentExists(doclenPl *PostList, did uint32) bool {
+	return doclenPl.JumpTo(did)
+}
+
+// GetUsedDocIDRange returns the first and last document ids in use
+// (GlassPostListTable::get_used_docid_range); both are 0 for an empty
+// database.
+func GetUsedDocIDRange(postlist *Table) (first, last uint32, err error) {
+	cur := postlist.Cursor()
+	exact, err := cur.FindGE(PostlistKey(""))
+	if err != nil {
+		return 0, 0, err
+	}
+	if !exact {
+		// Empty database.
+		return 0, 0, nil
+	}
+	tag, err := cur.Tag()
+	if err != nil {
+		return 0, 0, err
+	}
+	pos := 0
+	pl := &PostList{tag: tag, pos: pos}
+	first = pl.readStartOfFirstChunk(nil, nil)
+
+	if _, err = cur.FindGE(PostlistChunkKey("", GlassMaxDocID)); err != nil {
+		return 0, 0, err
+	}
+	if !cur.Valid() {
+		return 0, 0, nil
+	}
+	key := cur.Key()
+	keypos := 0
+	// Check we're still in same postlist
+	if !checkTermInKeyLite(key, &keypos, "") {
+		// Shouldn't happen - we already handled the empty database case above.
+		return 0, 0, postlistCorrupt("", "doclen list ends before GLASS_MAX_DOCID")
+	}
+	if tag, err = cur.Tag(); err != nil {
+		return 0, 0, err
+	}
+	pl = &PostList{tag: tag}
+	var startOfLastChunk uint32
+	if keypos == len(key) {
+		startOfLastChunk = first
+		first = pl.readStartOfFirstChunk(nil, nil)
+	} else {
+		// In normal chunk
+		var ok bool
+		if startOfLastChunk, ok = unpackUintPreservingSort(key, &keypos); !ok {
+			return 0, 0, ErrPostlistValueTooLarge
+		}
+	}
+	last = pl.readStartOfChunk(startOfLastChunk, new(bool))
+	return first, last, nil
+}
+
+// unpackUintPreservingSort reads pack_uint_preserving_sort from key[*pos:]
+// (unpack_uint_preserving_sort).
+func unpackUintPreservingSort(key []byte, pos *int) (uint32, bool) {
+	r := NewReader(key[*pos:])
+	v := r.UintPreservingSort()
+	if r.Err() != nil {
+		return 0, false
+	}
+	*pos += r.Pos()
+	if v > uint64(GlassMaxDocID) {
+		return 0, false
+	}
+	return uint32(v), true
+}
+
+func maxUint32(a, b uint32) uint32 {
+	if a > b {
+		return a
+	}
+	return b
+}
