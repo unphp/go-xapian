@@ -254,6 +254,9 @@ func (it branchItem) compare(key []byte, comp int) int {
 type Cursor struct {
 	t     *Table
 	stack []cursorLevel
+	// path is findGE's scratch for the descent (reused, never reallocated
+	// once grown); the entries are copied into stack at the end.
+	path []cursorLevel
 	// valid reports whether the cursor is positioned on an item.
 	valid bool
 	// beforeFirst is set by Rewind: the next Next() call moves onto the first
@@ -269,6 +272,15 @@ type cursorLevel struct {
 
 // Cursor returns a new unpositioned cursor.
 func (t *Table) Cursor() *Cursor { return &Cursor{t: t} }
+
+// blockFor is GlassTable::block_to_cursor's read side: the block the cursor
+// already holds at path index k is reused when it is the one wanted.
+func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
+	if k < len(c.stack) && c.stack[k].n == n && c.stack[k].p != nil {
+		return c.stack[k].p, nil
+	}
+	return c.t.readBlock(n)
+}
 
 // Rewind positions before the first entry; use Next to visit entries in key order.
 func (c *Cursor) Rewind() error {
@@ -331,18 +343,23 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 		// (GlassCursor::find_entry forces found = false for oversized keys).
 		key = key[:maxKeyLen]
 	}
-	p, err := c.t.readBlock(c.t.root)
+	// GlassTable::find descends from the root through the cursor's own
+	// path blocks: block_to_cursor() only reads a block when the cursor is
+	// not already on it ("if (n == C_[j].get_n()) return;"), so the root and
+	// the upper branch blocks are read once per cursor and only a change of
+	// leaf costs a read.  stack[level-j] mirrors the native C[j].
+	L := c.t.level
+	path := c.path[:0]
+	p, err := c.blockFor(L, c.t.root)
 	if err != nil {
 		return false, err
 	}
-	// Root at index level, leaf at index 0 (libxapian's C[0..level]).
-	path := make([]cursorLevel, 0, c.t.level+1)
 	path = append(path, cursorLevel{n: c.t.root, p: p})
-	for j := c.t.level; j > 0; j-- {
+	for j := L; j > 0; j-- {
 		top := &path[len(path)-1]
 		top.c = findInBranch(top.p, key)
 		child := branchItemAt(top.p, top.c).block
-		cp, err := c.t.readBlock(child)
+		cp, err := c.blockFor(L-j, child)
 		if err != nil {
 			return false, err
 		}
@@ -351,6 +368,7 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 		}
 		path = append(path, cursorLevel{n: child, p: cp})
 	}
+	c.path = path
 	leaf := &path[len(path)-1]
 	idx, exact := findInLeaf(leaf.p, key)
 	leaf.c = idx

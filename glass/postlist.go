@@ -240,33 +240,62 @@ func (pl *PostList) readStartOfChunk(firstDidInChunk uint32, isLastChunk *bool) 
 	return firstDidInChunk + increaseToLast
 }
 
-// readDidIncrease advances did by the next delta (read_did_increase).
-func (pl *PostList) readDidIncrease(did *uint32) {
-	r := NewReader(pl.tag[pl.pos:])
-	inc := uint32(r.Uint())
-	if r.Err() != nil {
-		pl.readError(r)
+// unpackUint is pack_uint's decoder working in place on b[i:]: 7 bits per
+// byte, little-endian, bit 7 set on all but the last byte.  It reports ok =
+// false on a truncated value (the same condition Reader.Uint records).
+func unpackUint(b []byte, i int) (v uint64, n int, ok bool) {
+	var shift uint
+	for {
+		if i+n >= len(b) {
+			return 0, 0, false
+		}
+		c := b[i+n]
+		n++
+		v |= uint64(c&0x7f) << shift
+		if c&0x80 == 0 {
+			return v, n, true
+		}
+		shift += 7
+		if shift > 63 {
+			// More than 10 bytes: the value does not fit (as Reader.Uint's
+			// "varint too long").
+			return 0, 0, false
+		}
 	}
-	pl.pos += r.Pos()
-	*did += inc + 1
+}
+
+// readDidIncrease advances did by the next delta (read_did_increase).  The
+// varint is decoded in place: read_did_increase is the innermost loop of a
+// posting-list scan and must not allocate.
+func (pl *PostList) readDidIncrease(did *uint32) {
+	inc, n, ok := unpackUint(pl.tag, pl.pos)
+	if !ok {
+		pl.readErrorAt(pl.pos, "truncated varint")
+	}
+	pl.pos += n
+	*did += uint32(inc) + 1
 }
 
 // readWDF reads the wdf of the current entry (read_wdf); nil skips it.
 func (pl *PostList) readWDF(wdf *uint32) {
-	r := NewReader(pl.tag[pl.pos:])
-	v := uint32(r.Uint())
-	if r.Err() != nil {
-		pl.readError(r)
+	x, n, ok := unpackUint(pl.tag, pl.pos)
+	if !ok {
+		pl.readErrorAt(pl.pos, "truncated varint")
 	}
-	pl.pos += r.Pos()
+	pl.pos += n
 	if wdf != nil {
-		*wdf = v
+		*wdf = uint32(x)
 	}
 }
 
 // readError mirrors report_read_error, which throws.
 func (pl *PostList) readError(r *Reader) {
 	panic(reportReadError(r))
+}
+
+// readErrorAt is readError for an in-place decode at tag offset pos.
+func (pl *PostList) readErrorAt(pos int, msg string) {
+	panic(postlistCorrupt(pl.term, msg))
 }
 
 // ReadFreqs reads the term frequency and collection frequency at the start of
