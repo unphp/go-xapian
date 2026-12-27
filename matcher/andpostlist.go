@@ -22,14 +22,14 @@ type AndPostList struct {
 	plist    []PostList
 	maxWt    []float64
 	maxTotal float64
-	pltree   PostListTree
+	pltree   PLTree
 	termfreq uint32
 }
 
 // NewAndPostList is AndPostList(pl_begin, pl_end, matcher): children sorted
 // by ascending term frequency, term frequency estimated from the docid
 // ranges.
-func NewAndPostList(plist []PostList, pltree PostListTree) *AndPostList {
+func NewAndPostList(plist []PostList, pltree PLTree) *AndPostList {
 	a := &AndPostList{pltree: pltree}
 	a.allocate(len(plist))
 	sort.SliceStable(plist, func(i, j int) bool {
@@ -55,7 +55,7 @@ func NewAndPostList(plist []PostList, pltree PostListTree) *AndPostList {
 
 // NewAndPostList2 is AndPostList(l, r, lmax, rmax, matcher, termfreq): the
 // two-child form used when the optimiser already knows the maxima.
-func NewAndPostList2(l, r PostList, lmax, rmax float64, pltree PostListTree, termfreq uint32) *AndPostList {
+func NewAndPostList2(l, r PostList, lmax, rmax float64, pltree PLTree, termfreq uint32) *AndPostList {
 	a := &AndPostList{maxTotal: lmax + rmax, pltree: pltree, termfreq: termfreq}
 	a.allocate(2)
 	if l.GetTermfreq() < r.GetTermfreq() {

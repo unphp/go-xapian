@@ -166,16 +166,16 @@ type AndMaybePostList struct {
 	rDid   uint32
 	plMax  float64
 	rMax   float64
-	pltree PostListTree
+	pltree PLTree
 }
 
 // NewAndMaybePostList is AndMaybePostList(left, right, pltree).
-func NewAndMaybePostList(left, right PostList, pltree PostListTree) *AndMaybePostList {
+func NewAndMaybePostList(left, right PostList, pltree PLTree) *AndMaybePostList {
 	return &AndMaybePostList{WrapperPostList: WrapperPostList{Pl: left}, r: right, pltree: pltree}
 }
 
 // NewAndMaybePostList2 is AndMaybePostList(left, right, lmax, rmax, pltree).
-func NewAndMaybePostList2(left, right PostList, lmax, rmax float64, pltree PostListTree) *AndMaybePostList {
+func NewAndMaybePostList2(left, right PostList, lmax, rmax float64, pltree PLTree) *AndMaybePostList {
 	return &AndMaybePostList{WrapperPostList: WrapperPostList{Pl: left}, r: right, plMax: lmax, rMax: rmax, pltree: pltree}
 }
 

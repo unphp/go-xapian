@@ -45,12 +45,12 @@ type OrPostList struct {
 	l, r       PostList
 	lDid, rDid uint32
 	lMax, rMax float64
-	pltree     PostListTree
+	pltree     PLTree
 	termfreq   uint32
 }
 
 // NewOrPostList is OrPostList(left, right, pltree).
-func NewOrPostList(left, right PostList, pltree PostListTree) *OrPostList {
+func NewOrPostList(left, right PostList, pltree PLTree) *OrPostList {
 	o := &OrPostList{l: left, r: right, pltree: pltree}
 	lTfEst := left.GetTermfreq()
 	rTfEst := right.GetTermfreq()
@@ -409,12 +409,12 @@ func (o *OrPostList) OpenPositionList() (PositionList, error) { return nil, ErrO
 type XorPostList struct {
 	did      uint32
 	plist    []PostList
-	pltree   PostListTree
+	pltree   PLTree
 	termfreq uint32
 }
 
 // NewXorPostList is XorPostList(pl_begin, pl_end, matcher, db_size).
-func NewXorPostList(plist []PostList, pltree PostListTree, dbSize uint32) *XorPostList {
+func NewXorPostList(plist []PostList, pltree PLTree, dbSize uint32) *XorPostList {
 	x := &XorPostList{plist: append([]PostList{}, plist...), pltree: pltree}
 	scale := 1.0 / float64(dbSize)
 	pEst := float64(plist[0].GetTermfreq()) * scale

@@ -49,7 +49,7 @@ type PhrasePostList struct {
 
 // NewPhrasePostList is PhrasePostList(source, estimate_op, window, terms,
 // pltree).
-func NewPhrasePostList(source PostList, estimateOp *EstimateOp, window uint32, terms []PostList, pltree PostListTree) *PhrasePostList {
+func NewPhrasePostList(source PostList, estimateOp *EstimateOp, window uint32, terms []PostList, pltree PLTree) *PhrasePostList {
 	p := &PhrasePostList{window: window, terms: append([]PostList{}, terms...), poslists: make([]PositionList, len(terms))}
 	p.SelectPostList = NewSelectPostList(source, estimateOp, pltree, p.testDoc)
 	p.setTermfreq(source.GetTermfreq() / 3)
@@ -130,7 +130,7 @@ type ExactPhrasePostList struct {
 
 // NewExactPhrasePostList is ExactPhrasePostList(source, estimate_op, terms,
 // pltree).
-func NewExactPhrasePostList(source PostList, estimateOp *EstimateOp, terms []PostList, pltree PostListTree) *ExactPhrasePostList {
+func NewExactPhrasePostList(source PostList, estimateOp *EstimateOp, terms []PostList, pltree PLTree) *ExactPhrasePostList {
 	e := &ExactPhrasePostList{terms: append([]PostList{}, terms...), poslists: make([]PositionList, len(terms)), order: make([]int, len(terms))}
 	for i := range e.order {
 		e.order[i] = i
@@ -293,7 +293,7 @@ type NearPostList struct {
 
 // NewNearPostList is NearPostList(source, estimate_op, window, terms,
 // pltree).
-func NewNearPostList(source PostList, estimateOp *EstimateOp, window uint32, terms []PostList, pltree PostListTree) *NearPostList {
+func NewNearPostList(source PostList, estimateOp *EstimateOp, window uint32, terms []PostList, pltree PLTree) *NearPostList {
 	n := &NearPostList{window: window, terms: append([]PostList{}, terms...), heap: posHeap{items: make([]PositionList, len(terms))}}
 	n.SelectPostList = NewSelectPostList(source, estimateOp, pltree, n.testDoc)
 	n.setTermfreq(source.GetTermfreq() / 2)

@@ -30,8 +30,8 @@ var (
 	ErrNotImplemented   = errors.New("xapian: UnimplementedError")
 )
 
-// PostListTree is the part of matcher/postlisttree.h the postlists use.
-type PostListTree interface {
+// PLTree is the part of PostListTree (matcher/postlisttree.h) the postlists use.
+type PLTree interface {
 	// ForceRecalc is PostListTree::force_recalc.
 	ForceRecalc()
 	// GetDocStats is PostListTree::get_doc_stats.
@@ -287,12 +287,12 @@ func (w *WrapperPostList) Description() string { return w.Pl.Description() }
 type ExtraWeightPostList struct {
 	WrapperPostList
 	weight   Weight
-	pltree   PostListTree
+	pltree   PLTree
 	maxExtra float64
 }
 
 // NewExtraWeightPostList is ExtraWeightPostList(pl, weight, pltree).
-func NewExtraWeightPostList(pl PostList, weight Weight, pltree PostListTree) *ExtraWeightPostList {
+func NewExtraWeightPostList(pl PostList, weight Weight, pltree PLTree) *ExtraWeightPostList {
 	return &ExtraWeightPostList{WrapperPostList: WrapperPostList{Pl: pl}, weight: weight, pltree: pltree, maxExtra: weight.GetMaxextra()}
 }
 
@@ -338,7 +338,7 @@ func (e *ExtraWeightPostList) Description() string {
 type SelectPostList struct {
 	WrapperPostList
 	cachedWeight float64
-	pltree       PostListTree
+	pltree       PLTree
 	// Termfreq overrides the child's term frequency when non-zero (the
 	// positional lists set termfreq = pl->get_termfreq() / N).
 	Termfreq uint32
@@ -350,7 +350,7 @@ type SelectPostList struct {
 }
 
 // NewSelectPostList is SelectPostList(pl, estimate_op, pltree).
-func NewSelectPostList(pl PostList, estimateOp *EstimateOp, pltree PostListTree, testDoc func() bool) *SelectPostList {
+func NewSelectPostList(pl PostList, estimateOp *EstimateOp, pltree PLTree, testDoc func() bool) *SelectPostList {
 	return &SelectPostList{WrapperPostList: WrapperPostList{Pl: pl}, cachedWeight: negHuge, pltree: pltree, EstimateOp: estimateOp, TestDoc: testDoc}
 }
 
@@ -446,14 +446,14 @@ func (s *SelectPostList) Check(did uint32, wMin float64) (bool, PostList, error)
 // MaxPostList is matcher/maxpostlist.h: the maximum weight of several
 // sublists at each document (OP_SYNONYM, OP_ELITE_SET and OP_MAX).
 type MaxPostList struct {
-	pltree   PostListTree
+	pltree   PLTree
 	did      uint32
 	plist    []PostList
 	termfreq uint32
 }
 
 // NewMaxPostList is MaxPostList(pl_begin, pl_end, matcher, db_size).
-func NewMaxPostList(plist []PostList, pltree PostListTree, dbSize uint32) *MaxPostList {
+func NewMaxPostList(plist []PostList, pltree PLTree, dbSize uint32) *MaxPostList {
 	m := &MaxPostList{pltree: pltree, plist: append([]PostList{}, plist...)}
 	scale := 1.0 / float64(dbSize)
 	pEst := float64(plist[0].GetTermfreq()) * scale
@@ -698,3 +698,14 @@ func (e *EmptyPostList) Description() string { return "EmptyPostList" }
 func fmtDual(v float64) string { return fmt.Sprintf("%g", v) }
 
 func uitoa(n uint32) string { return strconv.FormatUint(uint64(n), 10) }
+
+// Check is the PostList default for a leaf list (PostList::check: assume
+// the document is present and skip_to it).
+func (l *LeafPostList) Check(did uint32, wMin float64) (bool, PostList, error) {
+	return DefaultCheck(l, did, wMin)
+}
+
+// Check is the PostList default (MaxPostList has no override).
+func (m *MaxPostList) Check(did uint32, wMin float64) (bool, PostList, error) {
+	return DefaultCheck(m, did, wMin)
+}

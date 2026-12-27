@@ -253,6 +253,8 @@ type Weight interface {
 	GetSumextra(docLen, uniqueTerms, wdfDocMax uint32) float64
 	// GetMaxextra is Weight::get_maxextra.
 	GetMaxextra() float64
+	// Name is Weight::name.
+	Name() string
 	// Clone returns a fresh, uninitialised copy (Weight::clone).
 	Clone() Weight
 }

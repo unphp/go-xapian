@@ -17,11 +17,11 @@ type SynonymPostList struct {
 	wantWdf       bool
 	wantWdfDocMax bool
 	needsDoclen   bool
-	pltree        PostListTree
+	pltree        PLTree
 }
 
 // NewSynonymPostList is SynonymPostList(subtree, pltree, needs_doclen).
-func NewSynonymPostList(subtree PostList, pltree PostListTree, needsDoclen bool) *SynonymPostList {
+func NewSynonymPostList(subtree PostList, pltree PLTree, needsDoclen bool) *SynonymPostList {
 	return &SynonymPostList{WrapperPostList: WrapperPostList{Pl: subtree}, needsDoclen: needsDoclen, pltree: pltree}
 }
 
