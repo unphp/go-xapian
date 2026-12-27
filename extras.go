@@ -1,3 +1,8 @@
+// Copyright (C) 2026 xiao and the go-xapian contributors.
+//
+// API and behaviour follow libxapian 2.2.1 (include/xapian/*.h); the implementation is original.
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package xapian
 
 // spellingEntry is one entry of the spelling dictionary: a word and its

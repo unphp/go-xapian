@@ -1,3 +1,10 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: backends/glass/glass_check.cc, glass_dbcheck.cc.
+// consistency checker
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package glass
 
 import (

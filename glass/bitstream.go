@@ -1,3 +1,7 @@
+// Copyright (C) 2026 xiao and the go-xapian contributors.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package glass
 
 // Bit stream coding used for position lists (common/bitstream.cc).  Bits are

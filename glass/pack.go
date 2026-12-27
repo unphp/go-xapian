@@ -2,6 +2,13 @@
 // 2016-03-14, Xapian 1.4/2.x): the version file, the B-tree tables and the
 // per-table key/value encodings.  It is pure Go and has no dependency on
 // libxapian; the layouts follow xapian-core's backends/glass and common/pack.h.
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: common/pack.h, common/posixy_wrapper.h.
+// pack_uint / sort-preserving string encodings
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package glass
 
 import (

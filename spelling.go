@@ -1,3 +1,10 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: api/database.cc, spell/, languages/spelling/.
+// spelling correction
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package xapian
 
 // Spelling dictionary and synonym-table APIs.  These mirror Xapian 2.x's

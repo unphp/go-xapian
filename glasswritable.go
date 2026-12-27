@@ -1,3 +1,7 @@
+// Copyright (C) 2026 xiao and the go-xapian contributors.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package xapian
 
 // Writable storage over a libxapian glass database (the glass package's DB).

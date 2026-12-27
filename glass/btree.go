@@ -1,3 +1,10 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: backends/glass/glass_table.cc, glass_cursor.cc, glass_btreebase.cc.
+// B-tree reading: block layout, cursors, truncated keys
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package glass
 
 import (

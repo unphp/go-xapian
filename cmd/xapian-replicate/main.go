@@ -10,6 +10,13 @@
 // The replica directory gets two database slots (replica_0/replica_1) and an
 // XAPIANDB stub naming the live one; open the directory with Xapian
 // (Xapian::Database("dir")) or OpenGlass to search the replica.
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: bin/xapian-replicate.cc.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package main
 
 import (

@@ -1,3 +1,10 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: net/remoteserver.cc, net/remotetcpserver.cc, net/remoteconnection.cc, api/remotedatabase.cc.
+// remote protocol server (wire protocol version 47)
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package xapian
 
 // Xapian remote wire protocol (protocol version 47.0, as spoken by Xapian

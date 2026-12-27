@@ -1,3 +1,10 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: backends/glass/glass_inverter.cc, glass_docdata.cc, glass_termlist.cc, glass_valuemanager.cc.
+// commit path: inverter, termlist/docdata/value writes
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package glass
 
 import (

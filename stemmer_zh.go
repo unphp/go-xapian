@@ -1,3 +1,10 @@
+// The traditional→simplified table in this file was generated from OpenCC 1.1.9's
+// TSCharacters dictionary (https://github.com/BYVoid/OpenCC),
+// Copyright (c) 2010-2022 BYVoid; Copyright (c) 2010 LI Daobing, Apache-2.0.
+// This file as a whole is distributed under GPL-3.0-or-later (Apache-2.0 is
+// compatible with GPLv3); see LICENSE and NOTICE.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package xapian
 
 import "strings"

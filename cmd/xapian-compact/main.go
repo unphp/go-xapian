@@ -13,6 +13,13 @@
 // master by UUID); -s writes a single-file database (read-only, like
 // libxapian's).  A directory destination that already exists is refused; a
 // single-file destination is created or overwritten, as with xapian-compact.
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: bin/xapian-compact.cc.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package main
 
 import (

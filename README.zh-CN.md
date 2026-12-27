@@ -6,7 +6,7 @@
 
 - **模块路径**：`github.com/unphp/go-xapian`（与 cgo 版相同；调用方只需改 `replace` 指向本目录，import 与代码零改动）
 - **依赖**：仅 Go 标准库，零第三方包、零 C 工具链
-- **许可证**：GPL-2.0-or-later（见 [LICENSE](LICENSE)）。本模块为独立实现，不包含也不链接任何 Xapian/libxapian 源码；算法行为以 libxapian 的**输出**为基准做了逐词验证（见下文），未复制其代码。
+- **许可证**：**GPL-3.0-or-later**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。本模块不含 cgo、不链接 libxapian，但它是 libxapian 2.2.1（GPL）算法的**逐行 Go 移植**，属于演绎作品，因此整体沿用 GPL；详见下文「许可」一节。
 
 **技术维护文档：** [docs/TECHNICAL.md](docs/TECHNICAL.md) —— 分层、glass 磁盘格式与 B-tree、读写路径、BM25 与查询求值、复制、验证方法，以及对常见 Xapian 说法逐条核对。
 
@@ -99,6 +99,14 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 - Go 客户端连原生 `xapian-tcpsrv`：统计、词表、倒排表、文档、同义词与 MSet（权重、上下界）与原生客户端从同一服务端得到的完全一致。
 
 原有 `net/rpc` 传输（`ServeRemote`、`OpenRemoteTCP`、`OpenRemoteProg`）保留，供 Go 之间使用。
+
+## 许可（重要）
+
+**本仓库整体按 GNU GPL v3 或更高版本（SPDX：`GPL-3.0-or-later`）发布。** 原因不是 cgo（这里没有 cgo），而是**代码来源**：glass 存储格式与 B-tree、提交/倒排合并、复制协议、远程线协议、QueryParser（含 lemon 生成的 LALR 表）、BM25/ESet/拼写/排序序列化以及官方向量，都是从 libxapian 2.2.1（`GPL-2.0-or-later`）**逐行移植**的 Go 演绎作品；把 C++ 翻译成 Go 在版权法上等同于翻译一本书，不因语言改变而脱离原许可。因此**不能**改用 MIT/Apache 等宽松协议再授权。
+
+各部分归属见根目录 `NOTICE`：libxapian（Xapian developers，GPL-2.0-or-later）、Snowball 英文词干算法（Martin Porter，BSD-3-Clause）、OpenCC 繁简字表（Apache-2.0，与 GPLv3 兼容、与 GPLv2 不兼容——这是选用 v3 而非仅 v2 的原因）。每个移植文件头部都标明了来源文件和 SPDX 标识。
+
+**对下游的影响（copyleft）**：任何把本库编译进去并**对外分发**（源码、二进制、容器镜像、交付给客户）的程序，整体必须以兼容 GPL 的协议发布。仅在服务端使用（SaaS、内部系统）而不分发二进制，不触发 GPL 的开源义务。若需要非 GPL 分发，Xapian 项目不提供商业许可，可行的架构是把检索放在独立的 GPL 服务进程之后、以远程协议（本仓库已实现）跨进程调用——进程边界两侧是独立作品。
 
 ## 与原版 Xapian（`../cgo-xapian`）的差距
 

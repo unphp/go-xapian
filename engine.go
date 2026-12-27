@@ -5,6 +5,11 @@
 // Xapian 2.2.1 semantics (Database, Document, QueryParser, Query, Enquire,
 // MSet, TermGenerator, Stem, sortable value codecs) while storing indexes in
 // its own self-contained format with no dependency on libxapian or C++.
+// Copyright (C) 2026 xiao and the go-xapian contributors.
+//
+// API and behaviour follow libxapian 2.2.1 (include/xapian/database.h (backend interface)); the implementation is original.
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package xapian
 
 import "errors"

@@ -5,7 +5,7 @@
 A **pure-Go, cgo-free reimplementation** of the [../cgo-xapian](../cgo-xapian) Xapian search-engine binding (the directory was named `go-xapian-pure` until 2026-12-27). The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
 
 - **Module path:** `github.com/unphp/go-xapian` (same as the cgo version; switch a consumer's `replace` directive to this directory and no import or call site changes)
-- **License:** GPL-2.0-or-later (see [LICENSE](LICENSE)). This module contains no Xapian/libxapian source code; behavioral parity was verified against libxapian's *outputs* only.
+- **Licence:** **GPL-3.0-or-later** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). This module uses no cgo and links no libxapian, but it is a **line-by-line Go port** of libxapian 2.2.1's algorithms and therefore a derivative work, so it carries the GPL; see the Licence section below.
 
 **Technical maintenance documentation (Chinese):** [docs/TECHNICAL.md](docs/TECHNICAL.md) — package layers, glass on-disk layout and B-tree, write/read paths, BM25 and query evaluation, replication, verification methodology, and a point-by-point check of common Xapian claims.
 
@@ -183,6 +183,14 @@ Verified against a locally built libxapian 2.2.1 in both directions:
 
 The earlier `net/rpc` transport (`ServeRemote`, `OpenRemoteTCP`,
 `OpenRemoteProg`) is still available for Go-to-Go use.
+
+## Licence (important)
+
+**This repository as a whole is licensed under the GNU GPL, version 3 or later (SPDX: `GPL-3.0-or-later`).** The reason is not cgo (there is none) but **provenance**: the glass storage format and B-tree, commit and posting-list merging, the replication protocol, the remote wire protocol, the query parser (including the LALR tables lemon generates), BM25/ESet/spelling/sortable serialisation and the official test vectors are line-by-line Go ports of libxapian 2.2.1 (`GPL-2.0-or-later`). Translating C++ into Go creates a derivative work in copyright terms, exactly like translating a book; the change of language does not escape the original licence. The code therefore **cannot** be re-licensed under MIT/Apache.
+
+Attribution per component is in the root `NOTICE`: libxapian (the Xapian developers, GPL-2.0-or-later), the Snowball English stemmer algorithm (Martin Porter, BSD-3-Clause), and the OpenCC traditional→simplified table (Apache-2.0 — compatible with GPLv3, not with GPLv2, which is why the licence is v3-or-later rather than v2-only). Every ported file carries a header naming its source file and an SPDX identifier.
+
+**What this means for consumers (copyleft):** a program that compiles this library in and is **distributed** outside your organisation — as source, binaries, container images or a customer delivery — must be licensed as a whole under GPL-compatible terms. Running it server-side (SaaS, internal systems) without distributing binaries does not trigger the GPL's source-release obligations. The Xapian project offers no commercial licence; if you need non-GPL distribution, the workable architecture is to keep the search engine in its own GPL-licensed service process and talk to it across a process boundary over the remote protocol this repository implements — the two sides of a process boundary are separate works.
 
 ## Differences from the original Xapian (`../cgo-xapian`)
 

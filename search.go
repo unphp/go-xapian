@@ -1,3 +1,10 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 xiao (Go port).
+//
+// Ported from xapian-core 2.2.1: api/enquire.cc, matcher/, weight/weightinternal.cc, bm25weight.cc, expand/expandweight.cc.
+// BM25 evaluator and matcher
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package xapian
 
 import (
@@ -882,7 +889,7 @@ func siftDown(h []Result, i int, greater func(i, j int) bool) {
 	siftDownG(h, i, greater)
 }
 
-// // siftDownWorst is an allocation-free variant of siftDown for relevance heaps whose root is
+// siftDownWorst is an allocation-free variant of siftDown for relevance heaps whose root is
 // the worst kept result (no closure, so no allocation per update).
 func siftDownWorst(h []Result, i int) {
 	n := len(h)

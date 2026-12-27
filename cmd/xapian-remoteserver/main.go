@@ -12,6 +12,11 @@
 //	xapian-remoteserver -db /path/to/db -xapian                       # stdio, Xapian protocol
 //	xapian-remoteserver -db /path/to/db -xapian -tcp :12345           # TCP, Xapian protocol
 //	xapian-remoteserver -db /path/to/db -xapian -tcp :12345 -writable # accept remote writes
+// Copyright (C) 2026 xiao and the go-xapian contributors.
+//
+// Ported from xapian-core 2.2.1: bin/xapian-tcpsrv.cc / net/remotetcpserver.cc.
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
 package main
 
 import (
