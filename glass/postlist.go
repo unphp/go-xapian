@@ -107,6 +107,10 @@ type PostList struct {
 	postlist  *Table
 	positions *Table
 
+	// positionList is the reusable position list
+	// (GlassPostList::positionlist), created lazily by ReadPositionList.
+	positionList *RePositionList
+
 	term     string
 	termfreq uint32
 	collfreq uint32
@@ -541,6 +545,33 @@ func (pl *PostList) GetDocIDRange() (first, last uint32) {
 // GetWDFUpperBound returns an upper bound on the wdf in this list
 // (GlassPostList::get_wdf_upper_bound; not meaningful for the doclen list).
 func (pl *PostList) GetWDFUpperBound() uint32 { return pl.wdfUpperBound }
+
+// ReadPositionList gets the list of positions of the term in the current
+// document, reusing one GlassRePositionList across calls
+// (GlassPostList::read_position_list).
+func (pl *PostList) ReadPositionList() (PositionList, error) {
+	if pl.positions == nil {
+		return nil, ErrClosed
+	}
+	// Lazily create positionlist to avoid the size cost for the common
+	// case where we don't want positional data.
+	if pl.positionList == nil {
+		pl.positionList = NewRePositionList(pl.positions)
+	}
+	if err := pl.positionList.ReadData(pl.did, pl.term); err != nil {
+		return nil, err
+	}
+	return &pl.positionList.basePositionList, nil
+}
+
+// OpenPositionList gets the list of positions of the term in the current
+// document as an independent object (GlassPostList::open_position_list).
+func (pl *PostList) OpenPositionList() (PositionList, error) {
+	if pl.positions == nil {
+		return nil, ErrClosed
+	}
+	return OpenPositionList(pl.positions, pl.did, pl.term)
+}
 
 // Description is GlassPostList::get_description.
 func (pl *PostList) Description() string {

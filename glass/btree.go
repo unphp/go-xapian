@@ -613,6 +613,14 @@ func (c *Cursor) Get(key []byte) ([]byte, bool, error) {
 	return tag, true, err
 }
 
+// ToEnd positions the cursor after the last entry (GlassCursor::to_end), so
+// that a following AssignData of an externally supplied tag is not disturbed
+// by a key read.
+func (c *Cursor) ToEnd() {
+	c.valid = false
+	c.beforeFirst = false
+}
+
 // Get is a convenience for a one-off exact lookup.
 func (t *Table) Get(key []byte) ([]byte, bool, error) {
 	return t.Cursor().Get(key)
