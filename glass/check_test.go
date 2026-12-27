@@ -100,18 +100,30 @@ func TestCheckDetectsCorruption(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Corrupt the middle of the root block's item area.
-		data[len(data)/2] ^= 0x5a
-		data[len(data)/2+1] ^= 0xa5
-		if err := os.WriteFile(file, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		// Corrupt the item area of the root block: a byte outside every
+		// item's used range (or in a free block) is invisible to any checker,
+		// so try the eighth points and require at least one to be reported.
+		detected := 0
 		var report strings.Builder
-		n, err := Check(dir, &CheckOptions{Out: &report})
-		if err != nil {
-			t.Fatalf("%s: Check error: %v", table, err)
+		for _, frac := range []int{1, 2, 3, 5, 6, 7} {
+			d := append([]byte(nil), data...)
+			i := len(d) * frac / 8
+			d[i] ^= 0x5a
+			d[i+1] ^= 0xa5
+			if err := os.WriteFile(file, d, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			report.Reset()
+			n, err := Check(dir, &CheckOptions{Out: &report})
+			if err != nil {
+				t.Fatalf("%s: Check error: %v", table, err)
+			}
+			if n != 0 {
+				detected++
+				break
+			}
 		}
-		if n == 0 {
+		if detected == 0 {
 			t.Fatalf("%s: corruption not detected\n%s", table, report.String())
 		}
 	}

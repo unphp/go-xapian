@@ -190,3 +190,14 @@ func ReadVersionFile(dir string) (*Version, error) {
 	}
 	return ReadVersion(data)
 }
+
+// deleteDocument is GlassVersion::delete_document.
+func (v *Version) deleteDocument(doclen uint64) {
+	v.DocCount--
+	v.TotalLen -= doclen
+	if v.TotalLen == 0 {
+		v.DocLenLB = 0
+		v.DocLenUB = 0
+		v.WdfUB = 0
+	}
+}

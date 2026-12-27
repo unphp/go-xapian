@@ -306,7 +306,7 @@ func compactSingleFile(in *dbReader, dst string, bs int, opts CompactOptions) er
 			return err
 		}
 	}
-	if err := f.Sync(); err != nil {
+	if err := ioSync(f); err != nil {
 		return err
 	}
 	ok = true

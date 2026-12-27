@@ -14,6 +14,7 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,6 +151,25 @@ func TestXapianDifferential(t *testing.T) {
 		// documents (data, values, terms with wdf and positions) into two
 		// glass shards, every third document going to the second.
 		diffSplitCorpus(t, os.Getenv("XAPIAN_DIFF_DB"), strings.Split(os.Getenv("XAPIAN_SPLIT"), ","))
+	}
+}
+
+// diffNatCheck runs the native xapian-check on dbdir after stage and logs
+// a summary (a debugging aid while porting the write side).
+func diffNatCheck(t *testing.T, dbdir string, stage int) {
+	out, err := exec.Command("/data/work/xapian/xapian-verify/native-tools/xapian-check", dbdir).CombinedOutput()
+	var bad []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(l, "document id") || strings.HasPrefix(l, "termfreq") || strings.HasPrefix(l, "collfreq") || strings.Contains(l, "doesn't") || strings.HasPrefix(l, "error") {
+			bad = append(bad, l)
+		}
+	}
+	t.Logf("NATCHK stage %d: %d bad err=%v", stage, len(bad), err)
+	for i, l := range bad {
+		if i >= 6 {
+			break
+		}
+		t.Logf("NATCHK   %s", l)
 	}
 }
 
@@ -1502,10 +1522,16 @@ func diffBuildCorpus(t *testing.T, dbdir, queries string) {
 			if err := db.Commit(); err != nil {
 				t.Fatal(err)
 			}
+			if os.Getenv("XAPIAN_DIFF_NATCHK") != "" {
+				diffNatCheck(t, dbdir, i)
+			}
 		}
 	}
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("XAPIAN_DIFF_NATCHK") != "" {
+		diffNatCheck(t, dbdir, 1500)
 	}
 	for _, p := range [][2]string{{"quick", "fast"}, {"cheap", "inexpensive"}, {"ship", "deliver"},
 		{"search", "lookup"}, {"engine", "motor"}} {
@@ -1519,6 +1545,9 @@ func diffBuildCorpus(t *testing.T, dbdir, queries string) {
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("XAPIAN_DIFF_NATCHK") != "" {
+		diffNatCheck(t, dbdir, 1501)
+	}
 	for id := 3; id <= N; id += 17 {
 		if err := db.DeleteDocument(uint(id)); err != nil {
 			t.Fatal(err)
@@ -1526,6 +1555,9 @@ func diffBuildCorpus(t *testing.T, dbdir, queries string) {
 	}
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("XAPIAN_DIFF_NATCHK") != "" {
+		diffNatCheck(t, dbdir, 1502)
 	}
 	for id := 5; id <= N; id += 23 {
 		doc, _ := NewDocument()
@@ -1558,6 +1590,9 @@ func diffBuildCorpus(t *testing.T, dbdir, queries string) {
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("XAPIAN_DIFF_NATCHK") != "" {
+		diffNatCheck(t, dbdir, 1503)
+	}
 	for i := 0; i < 100; i++ {
 		doc, _ := NewDocument()
 		tg, _ := NewTermGenerator()
@@ -1580,9 +1615,17 @@ func diffBuildCorpus(t *testing.T, dbdir, queries string) {
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("XAPIAN_DIFF_NATCHK") != "" {
+		diffNatCheck(t, dbdir, 1504)
+	}
 	db.Close()
-	if err := os.WriteFile(queries, []byte(strings.Join(diffQueries(), "\n")+"\n"), 0644); err != nil {
-		t.Fatal(err)
+	// The base query set is written only when the file does not exist yet:
+	// the file in diffwork/ also carries later additions (T11's 65 wildcard
+	// vectors) that are not generated here.
+	if _, err := os.Stat(queries); err != nil {
+		if err := os.WriteFile(queries, []byte(strings.Join(diffQueries(), "\n")+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -877,8 +877,8 @@ func TestValueStreamChunksStayDisjoint(t *testing.T) {
 		prev := uint32(0)
 		chunks := 0
 		for {
-			first, ok := valueChunkKeyDid(w.Key(), 0)
-			if !ok {
+			first, err := docidFromKey(0, w.Key())
+			if err != nil || first == 0 {
 				break
 			}
 			tag, err := w.Tag()
@@ -936,8 +936,27 @@ func TestValueStreamChunksStayDisjoint(t *testing.T) {
 	check("rev2")
 	// Every live value must be readable exactly once.
 	seen := map[uint32]int{}
-	if err := db.walkValueStream(0, func(did uint32, v string) { seen[did]++ }); err != nil {
+	// Walk slot 0's value stream with the ported reader over the
+	// committed table.
+	db.Close()
+	v, err := ReadVersionFile(dir)
+	if err != nil {
 		t.Fatal(err)
+	}
+	tb, err := OpenTable(dir, Postlist, v.Roots[Postlist], v.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tb.Close()
+	vl := NewValueList(tb, 0)
+	for {
+		if err := vl.Next(); err != nil {
+			t.Fatal(err)
+		}
+		if vl.AtEnd() {
+			break
+		}
+		seen[vl.GetDocID()]++
 	}
 	for did, n := range seen {
 		if n != 1 {

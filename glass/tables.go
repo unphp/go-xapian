@@ -192,30 +192,22 @@ func parsePostlistChunkKey(key []byte, doclenList bool) (string, uint32, bool) {
 	return term, uint32(did), r.Err() == nil
 }
 
-// EncodePostingList encodes a posting list into chunk tags using
-// libxapian's chunking (GlassPostListTable / PostlistChunkWriter): the first
-// chunk carries the frequencies and lives under the term key; a chunk is
-// flushed once its entry data reaches chunkBytes bytes; continuations live
-// under term+first-did keys.  It returns the first chunk and the continuation
-// chunks in key order.
+// EncodePostingList encodes a posting list into chunk tags the way
+// GlassPostListTable::merge_changes writes a new term's list: the first
+// chunk carries the frequencies and lives under the term key, a chunk is
+// closed once its entry data reaches ChunkSize bytes, and continuations
+// live under term+first-did keys.  It returns the first chunk and the
+// continuation chunks in key order (a test and tool helper).
 func EncodePostingList(term string, pl *PostingList, chunkBytes int) (firstKey, firstTag []byte, keys, tags [][]byte) {
-	if chunkBytes <= 0 {
-		chunkBytes = plChunkSize
+	mem := newMemTable()
+	changes := &PostingChanges{tfDelta: int64(pl.TermFreq), cfDelta: int64(pl.CollectionFreq), plChanges: map[uint32]uint32{}}
+	for _, e := range pl.Entries {
+		changes.plChanges[e.DocID] = e.Wdf
 	}
-	entries := pl.Entries
-	if len(entries) == 0 {
-		return nil, nil, nil, nil
+	if err := mergeChanges(mem, term, changes); err != nil {
+		panic(err)
 	}
-	pieces := reflowChunk(entries, chunkBytes)
-	firstKey = PostlistKey(term)
-	firstTag = encodePLChunkTag(true, pl.TermFreq, pl.CollectionFreq, len(pieces) == 1,
-		pieces[0].firstDid, pieces[0].lastDid, pieces[0].data)
-	for i := 1; i < len(pieces); i++ {
-		keys = append(keys, PostlistChunkKey(term, pieces[i].firstDid))
-		tags = append(tags, encodePLChunkTag(false, 0, 0, i == len(pieces)-1,
-			pieces[i].firstDid, pieces[i].lastDid, pieces[i].data))
-	}
-	return firstKey, firstTag, keys, tags
+	return mem.entries()
 }
 
 // TermListEntry is one term of a document's term list.

@@ -130,7 +130,7 @@ func (db *DB) finishChangeset() error {
 		return err
 	}
 	if f, err := os.Open(tmp); err == nil {
-		if err := f.Sync(); err != nil {
+		if err := ioSync(f); err != nil {
 			f.Close()
 			os.Remove(tmp)
 			return err
@@ -270,7 +270,7 @@ func applyChangeset(dir string, cs *Changeset, checkRevision bool) error {
 		if e.IsVersion {
 			for _, f := range files {
 				if f != nil {
-					if err := f.Sync(); err != nil {
+					if err := ioSync(f); err != nil {
 						return err
 					}
 				}
@@ -466,7 +466,7 @@ func applyChangesetFromReader(dir string, r io.Reader, checkRevision bool) (uint
 			}
 			for _, f := range files {
 				if f != nil {
-					if err := f.Sync(); err != nil {
+					if err := ioSync(f); err != nil {
 						return 0, err
 					}
 				}
@@ -490,7 +490,7 @@ func applyChangesetFromReader(dir string, r io.Reader, checkRevision bool) (uint
 			}
 			for _, f := range files {
 				if f != nil {
-					if err := f.Sync(); err != nil {
+					if err := ioSync(f); err != nil {
 						return 0, err
 					}
 				}
@@ -505,7 +505,7 @@ func applyChangesetFromReader(dir string, r io.Reader, checkRevision bool) (uint
 				os.Remove(tmp)
 				return 0, changesetTruncated(err, "version data")
 			}
-			if err := f.Sync(); err != nil {
+			if err := ioSync(f); err != nil {
 				f.Close()
 				os.Remove(tmp)
 				return 0, err

@@ -1721,3 +1721,7 @@ func (w *Writer) PrevKey() ([]byte, error) {
 	}
 	return k, nil
 }
+
+// EntryCount is GlassTable::get_entry_count: the number of keys in the
+// write view.
+func (w *Writer) EntryCount() (uint32, error) { return w.itemCount, nil }

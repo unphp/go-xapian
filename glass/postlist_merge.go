@@ -1,693 +1,687 @@
-// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 1999,2000,2001 BrightStation PLC
+// Copyright (C) 2002 Ananova Ltd
+// Copyright (C) 2002-2024 Olly Betts
+// Copyright (C) 2007,2009 Lemur Consulting Ltd
 // Copyright (C) 2026 unphp (Go port).
 //
-// Ported from xapian-core 2.2.1: backends/glass/glass_postlist.cc (PostlistChunkWriter), glass_inverter.cc.
-// posting-list chunk merge
+// Ported from xapian-core 2.2.1: backends/glass/glass_postlist.cc, write
+// side — Glass::PostlistChunkReader, Glass::PostlistChunkWriter (append,
+// raw_append, flush with its empty-chunk cases), make_start_of_first_chunk,
+// make_start_of_chunk, write_start_of_chunk, GlassPostListTable::get_chunk,
+// merge_changes and merge_doclen_changes.
+//
+// GlassTable is the buffered table: add()/del() are Writer.Set/Delete, and
+// a table's cursor (cursor_get) is the Writer itself — find_entry is
+// Writer.find, current_key Writer.Key, read_tag Writer.tagAtCursor and
+// next Writer.nextKey.  The Writer keeps one cursor path; the native code
+// never uses two cursors at once in these functions (reads always precede
+// the writes of a chunk), so one is enough.
+//
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package glass
 
 import (
-	"fmt"
+	"errors"
 	"sort"
 )
 
-// plChunkSize is libxapian's CHUNKSIZE: a posting list chunk is flushed once
-// its entry data reaches this many bytes (glass_postlist.cc).  The check
-// happens before appending the next entry, so a non-final chunk holds at
-// least plChunkSize bytes of entries and the final chunk may hold fewer.
-const plChunkSize = 2000
-
-// plChangeSet collects the posting-list changes of one commit the way
-// libxapian's Inverter does: for each term the final wdf of every changed
-// document (or -1 for a removed posting), plus the net term-frequency and
-// collection-frequency deltas used to update the first chunk's header.
-type plChangeSet struct {
-	terms map[string]*plTermChanges
+// plTable is the part of GlassTable the merge works through: the buffered
+// table's add/del/get_exact_entry and its cursor's find_entry/current_key/
+// read_tag/next.  *Writer implements it over a file, *memTable in memory.
+type plTable interface {
+	Get(key []byte) ([]byte, bool, error)
+	Set(key, tag []byte) error
+	Delete(key []byte) error
+	find(key []byte, comp int) (bool, error)
+	Key() []byte
+	tagAtCursor() ([]byte, error)
+	nextKey() ([]byte, error)
 }
 
-type plTermChanges struct {
-	changes map[uint32]int64 // final wdf, or -1 when the posting goes away
-	tfDelta int64
-	cfDelta int64
+// ChunkSize is CHUNKSIZE: a postlist chunk is closed once its entry data
+// reaches this many bytes.
+const ChunkSize = 2000
+
+var errPostlistCorrupt = errors.New("glass: DatabaseCorruptError")
+
+// postlistChunkReader is Glass::PostlistChunkReader: an iterator over the
+// entries of one postlist chunk.
+type postlistChunkReader struct {
+	data  []byte
+	pos   int
+	atEnd bool
+	did   uint32
+	wdf   uint32
 }
 
-func newPLChangeSet() *plChangeSet {
-	return &plChangeSet{terms: map[string]*plTermChanges{}}
-}
-
-func (s *plChangeSet) term(name string) *plTermChanges {
-	t := s.terms[name]
-	if t == nil {
-		t = &plTermChanges{changes: map[uint32]int64{}}
-		s.terms[name] = t
+// newPostlistChunkReader initialises the reader over a chunk's entry data
+// (the tag with its header removed); firstDid is the chunk's first docid.
+func newPostlistChunkReader(firstDid uint32, data []byte) *postlistChunkReader {
+	r := &postlistChunkReader{data: data, atEnd: len(data) == 0, did: firstDid}
+	if !r.atEnd {
+		wdf, n := unpackUintAt(data, 0)
+		r.wdf = wdf
+		r.pos = n
 	}
-	return t
+	return r
 }
 
-// add records a posting added by this commit (Inverter::add_posting).
-func (t *plTermChanges) add(did uint32, wdf uint32) {
-	t.changes[did] = int64(wdf)
-	t.tfDelta++
-	t.cfDelta += int64(wdf)
-}
+func (r *postlistChunkReader) getDocID() uint32 { return r.did }
+func (r *postlistChunkReader) getWDF() uint32   { return r.wdf }
+func (r *postlistChunkReader) isAtEnd() bool    { return r.atEnd }
 
-// remove records a posting removed by this commit (Inverter::remove_posting).
-func (t *plTermChanges) remove(did uint32, wdf uint32) {
-	t.changes[did] = -1
-	t.tfDelta--
-	t.cfDelta -= int64(wdf)
-}
-
-// update records a posting whose wdf changed (Inverter::update_posting).
-func (t *plTermChanges) update(did uint32, oldWdf, newWdf uint32) {
-	t.changes[did] = int64(newWdf)
-	t.cfDelta += int64(newWdf) - int64(oldWdf)
-}
-
-// plChunk is one existing chunk of a posting list: its key, its decompressed
-// tag, and the header fields (GlassPostListTable's chunk layout).
-type plChunk struct {
-	key      []byte
-	isFirst  bool
-	isDummy  bool // synthetic first chunk for a list that does not exist yet
-	tf       uint32
-	cf       uint64
-	firstDid uint32
-	lastDid  uint32
-	isLast   bool
-	dataOff  int    // offset of the entry data in tag
-	tag      []byte // loaded lazily for continuation chunks
-	loaded   bool
-}
-
-// plPiece is one output chunk of a re-flowed run of entries.
-type plPiece struct {
-	firstDid uint32
-	lastDid  uint32
-	data     []byte
-}
-
-// parseFirstChunkHeader decodes the first chunk's header: termfreq,
-// collectionfreq, first did, the generic chunk header, and locates the entry
-// data.
-func parseFirstChunkHeader(c *plChunk) error {
-	r := NewReader(c.tag)
-	c.tf = uint32(r.Uint())
-	c.cf = r.Uint()
-	c.firstDid = uint32(r.Uint()) + 1
-	c.isLast = r.Bool()
-	c.lastDid = c.firstDid + uint32(r.Uint())
-	if r.Err() != nil {
-		return r.Err()
+// next is PostlistChunkReader::next.
+func (r *postlistChunkReader) next() {
+	if r.pos == len(r.data) {
+		r.atEnd = true
+		return
 	}
-	c.dataOff = r.Pos()
-	return nil
+	inc, n := unpackUintAt(r.data, r.pos)
+	r.did += inc + 1
+	wdf, n2 := unpackUintAt(r.data, r.pos+n)
+	r.wdf = wdf
+	r.pos += n + n2
 }
 
-// parseChunkHeader decodes the header of a continuation chunk (firstDid comes
-// from the key).
-func parseChunkHeader(c *plChunk) error {
-	r := NewReader(c.tag)
-	c.isLast = r.Bool()
-	c.lastDid = c.firstDid + uint32(r.Uint())
-	if r.Err() != nil {
-		return r.Err()
-	}
-	c.dataOff = r.Pos()
-	return nil
-}
-
-// readPLChunks reads the layout of term's posting list (term == "" is the
-// document length list): the first chunk's tag and header, plus the keys and
-// first docids of the continuation chunks.  Continuation chunk tags are read
-// lazily (ensurePLChunk) only when a chunk is rewritten, so untouched chunks
-// cost nothing beyond their key, as with libxapian's cursor.
-func readPLChunks(w *Writer, term string, arena *[]byte) ([]plChunk, error) {
-	firstKey := PostlistKey(term)
-	found, err := w.find(firstKey, 1)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, nil
-	}
-	tag, buf, err := w.tagAtCursorInto(*arena)
-	*arena = buf
-	if err != nil {
-		return nil, err
-	}
-	first := plChunk{
-		key:     append([]byte(nil), firstKey...),
-		tag:     tag,
-		isFirst: true,
-		loaded:  true,
-	}
-	if err := parseFirstChunkHeader(&first); err != nil {
-		return nil, err
-	}
-	chunks := []plChunk{first}
+// unpackUintAt reads a pack_uint at data[i] (little-endian 7-bit groups,
+// bit 7 set on all but the last byte), returning its value and byte length.
+func unpackUintAt(data []byte, i int) (uint32, int) {
+	v := uint32(0)
+	shift := uint(0)
+	n := 0
 	for {
-		nk, err := w.nextKey()
-		if err != nil {
-			return nil, err
-		}
-		if nk == nil {
+		b := data[i+n]
+		n++
+		v |= uint32(b&0x7f) << shift
+		if b&0x80 == 0 {
 			break
 		}
-		chunkTerm, chunkDid, ok := parsePostlistChunkKey(nk, term == "")
-		if !ok || chunkTerm != term {
-			break
-		}
-		chunks = append(chunks, plChunk{
-			key:      append([]byte(nil), nk...),
-			firstDid: chunkDid,
-		})
+		shift += 7
 	}
-	return chunks, nil
+	return v, n
 }
 
-// ensurePLChunk reads a continuation chunk's tag and header on demand.
-func ensurePLChunk(w *Writer, c *plChunk, arena *[]byte) error {
-	if c.loaded || c.isDummy {
+// postlistChunkWriter is Glass::PostlistChunkWriter: an output iterator
+// over a postlist chunk being rewritten.
+type postlistChunkWriter struct {
+	origKey      []byte
+	term         string
+	isFirstChunk bool
+	isLastChunk  bool
+	started      bool
+	firstDid     uint32
+	currentDid   uint32
+	chunk        []byte
+}
+
+func newPostlistChunkWriter(origKey []byte, isFirstChunk bool, term string, isLastChunk bool) *postlistChunkWriter {
+	return &postlistChunkWriter{origKey: append([]byte(nil), origKey...), term: term, isFirstChunk: isFirstChunk, isLastChunk: isLastChunk}
+}
+
+// append is PostlistChunkWriter::append.
+func (c *postlistChunkWriter) append(table plTable, did, wdf uint32) error {
+	if !c.started {
+		c.started = true
+		c.firstDid = did
+	} else {
+		if len(c.chunk) >= ChunkSize {
+			saveIsLastChunk := c.isLastChunk
+			c.isLastChunk = false
+			if err := c.flush(table); err != nil {
+				return err
+			}
+			c.isLastChunk = saveIsLastChunk
+			c.isFirstChunk = false
+			c.firstDid = did
+			c.chunk = c.chunk[:0]
+			c.origKey = PostlistChunkKey(c.term, c.firstDid)
+		} else {
+			c.chunk = AppendUint(c.chunk, uint64(did-c.currentDid-1))
+		}
+	}
+	c.currentDid = did
+	c.chunk = AppendUint(c.chunk, uint64(wdf))
+	return nil
+}
+
+// rawAppend is PostlistChunkWriter::raw_append.
+func (c *postlistChunkWriter) rawAppend(firstDid, currentDid uint32, s []byte) {
+	c.firstDid = firstDid
+	c.currentDid = currentDid
+	if len(s) != 0 {
+		c.chunk = append(c.chunk, s...)
+		c.started = true
+	}
+}
+
+// makeStartOfFirstChunk is make_start_of_first_chunk.
+func makeStartOfFirstChunk(entries uint32, collectionFreq uint64, newDid uint32) []byte {
+	var chunk []byte
+	chunk = AppendUint(chunk, uint64(entries))
+	chunk = AppendUint(chunk, collectionFreq)
+	chunk = AppendUint(chunk, uint64(newDid-1))
+	return chunk
+}
+
+// makeStartOfChunk is make_start_of_chunk.
+func makeStartOfChunk(newIsLastChunk bool, newFirstDid, newFinalDid uint32) []byte {
+	var chunk []byte
+	chunk = AppendBool(chunk, newIsLastChunk)
+	chunk = AppendUint(chunk, uint64(newFinalDid-newFirstDid))
+	return chunk
+}
+
+// writeStartOfChunk is write_start_of_chunk: replace the chunk header
+// inside tag between the two offsets.
+func writeStartOfChunk(tag []byte, startOfChunkHeader, endOfChunkHeader int, isLastChunk bool, firstDidInChunk, lastDidInChunk uint32) []byte {
+	hdr := makeStartOfChunk(isLastChunk, firstDidInChunk, lastDidInChunk)
+	out := make([]byte, 0, len(tag)-endOfChunkHeader+startOfChunkHeader+len(hdr))
+	out = append(out, tag[:startOfChunkHeader]...)
+	out = append(out, hdr...)
+	out = append(out, tag[endOfChunkHeader:]...)
+	return out
+}
+
+// flush is PostlistChunkWriter::flush.
+func (c *postlistChunkWriter) flush(table plTable) error {
+	if !c.started {
+		// This chunk is now empty so disappears entirely.
+		if c.isFirstChunk {
+			if c.isLastChunk {
+				// The only chunk: just delete the tag.
+				return table.Delete(c.origKey)
+			}
+			// The first chunk is to be removed, and there is at least one
+			// chunk after it: rewrite the next chunk as the first chunk.
+			if _, err := table.find(c.origKey, 1); err != nil {
+				return err
+			} else if key := table.Key(); key == nil || !bytesEqual(key, c.origKey) {
+				return errors.New("glass: DatabaseCorruptError: The key we're working on has disappeared")
+			}
+			tag, err := table.tagAtCursor()
+			if err != nil {
+				return err
+			}
+			numEnt, collFreq, n := readStartOfFirstChunkTag(tag)
+			_ = n
+			nextKey, err := table.nextKey()
+			if err != nil {
+				return err
+			}
+			if nextKey == nil {
+				return errors.New("glass: DatabaseCorruptError: Expected another key but found none")
+			}
+			newFirstDid, ok := postlistKeyDid(nextKey, c.term)
+			if !ok {
+				return errors.New("glass: DatabaseCorruptError: Expected another key with the same term name but found a different one")
+			}
+			tag, err = table.tagAtCursor()
+			if err != nil {
+				return err
+			}
+			newLastDid, newIsLast, n2 := readStartOfChunkTag(tag, newFirstDid)
+			chunkData := append([]byte(nil), tag[n2:]...)
+			if err := table.Delete(append([]byte(nil), nextKey...)); err != nil {
+				return err
+			}
+			newTag := makeStartOfFirstChunk(numEnt, collFreq, newFirstDid)
+			newTag = append(newTag, makeStartOfChunk(newIsLast, newFirstDid, newLastDid)...)
+			newTag = append(newTag, chunkData...)
+			return table.Set(append([]byte(nil), c.origKey...), newTag)
+		}
+		// Not the first chunk.  Delete it, then if it was the last chunk
+		// flag the previous chunk as the last one.
+		if err := table.Delete(c.origKey); err != nil {
+			return err
+		}
+		if c.isLastChunk {
+			// Should not find the key we just deleted, but should find the
+			// previous chunk.
+			found, err := table.find(c.origKey, 1)
+			if err != nil {
+				return err
+			}
+			if found {
+				return errors.New("glass: DatabaseCorruptError: Glass key not deleted as we expected")
+			}
+			key := append([]byte(nil), table.Key()...)
+			firstDidInChunk, ok := postlistKeyDid(key, c.term)
+			if !ok {
+				return errors.New("glass: DatabaseCorruptError: Couldn't find chunk before delete chunk")
+			}
+			tag, err := table.tagAtCursor()
+			if err != nil {
+				return err
+			}
+			startOfChunkHeader := 0
+			if firstDidInChunk == 0 {
+				// The previous chunk is the first chunk (key == term).
+				var n int
+				_, _, n = readStartOfFirstChunkTag(tag)
+				firstDidInChunk, n = firstDidOfFirstChunk(tag)
+				startOfChunkHeader = n
+			}
+			lastDidInChunk, _, endOfChunkHeader := readStartOfChunkTag(tag, firstDidInChunk)
+			newTag := writeStartOfChunk(tag, startOfChunkHeader, endOfChunkHeader, true, firstDidInChunk, lastDidInChunk)
+			return table.Set(key, newTag)
+		}
 		return nil
 	}
-	found, err := w.find(c.key, 1)
-	if err != nil {
-		return err
+
+	// The chunk still has some items in it.
+	if c.isFirstChunk {
+		// Just write this one back to disk under the term key.
+		key := PostlistKey(c.term)
+		tag, _, err := table.Get(key)
+		if err != nil {
+			return err
+		}
+		numEnt, collFreq, _ := readStartOfFirstChunkTag(tag)
+		newTag := makeStartOfFirstChunk(numEnt, collFreq, c.firstDid)
+		newTag = append(newTag, makeStartOfChunk(c.isLastChunk, c.firstDid, c.currentDid)...)
+		newTag = append(newTag, c.chunk...)
+		return table.Set(key, newTag)
 	}
-	if !found {
-		return fmt.Errorf("glass: %s: posting list chunk disappeared: %x", w.name, c.key)
+
+	// Not the first chunk.
+	initialDid, ok := postlistKeyDid(c.origKey, c.term)
+	if !ok {
+		return errors.New("glass: DatabaseCorruptError: Have invalid key writing to postlist")
 	}
-	tag, buf, err := w.tagAtCursorInto(*arena)
-	*arena = buf
-	if err != nil {
-		return err
-	}
-	c.tag = tag
-	if c.isFirst {
-		if err := parseFirstChunkHeader(c); err != nil {
+	var newKey []byte
+	if initialDid != c.firstDid {
+		// The first entry changed: the key changes with it.
+		newKey = PostlistChunkKey(c.term, c.firstDid)
+		if err := table.Delete(c.origKey); err != nil {
 			return err
 		}
 	} else {
-		if err := parseChunkHeader(c); err != nil {
+		newKey = append([]byte(nil), c.origKey...)
+	}
+	tag := makeStartOfChunk(c.isLastChunk, c.firstDid, c.currentDid)
+	tag = append(tag, c.chunk...)
+	return table.Set(newKey, tag)
+}
+
+// bytesEqual compares two keys.
+func bytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// postlistKeyDid parses a postlist key as term + first docid (the native
+// code does this inline with check_term_in_key followed by
+// unpack_uint_preserving_sort): it reports false when the key does not
+// belong to term.  For the first chunk (the key is exactly the term) the
+// returned docid is 0.
+func postlistKeyDid(key []byte, term string) (uint32, bool) {
+	if key == nil {
+		return 0, false
+	}
+	if bytesEqual(key, PostlistKey(term)) {
+		return 0, true
+	}
+	kterm, did, ok := parsePostlistChunkKey(key, term == "")
+	if !ok || (term != "" && kterm != term) {
+		return 0, false
+	}
+	return did, true
+}
+
+// readStartOfFirstChunkTag reads a first chunk's header (termfreq,
+// collectionfreq, first docid) and returns the offset after it.
+func readStartOfFirstChunkTag(tag []byte) (numEnt uint32, collFreq uint64, n int) {
+	r := NewReader(tag)
+	numEnt = uint32(r.Uint())
+	collFreq = r.Uint()
+	return numEnt, collFreq, r.Pos()
+}
+
+// firstDidOfFirstChunk reads the first docid stored after a first chunk's
+// frequencies.
+func firstDidOfFirstChunk(tag []byte) (uint32, int) {
+	v, n := unpackUintAt(tag, 0)
+	return v + 1, n
+}
+
+// readStartOfChunkTag reads a standard chunk header (is-last, last docid)
+// starting at tag[0]; n is the offset after it.
+func readStartOfChunkTag(tag []byte, firstDid uint32) (lastDid uint32, isLast bool, n int) {
+	if len(tag) == 0 {
+		return 0, false, 0
+	}
+	r := NewReader(tag)
+	isLast = r.Bool()
+	inc := uint32(r.Uint())
+	return firstDid + inc, isLast, r.Pos()
+}
+
+// getChunk is GlassPostListTable::get_chunk: the chunk of term's posting
+// list containing did.  from is nil when did is past the chunk's last
+// entry (the chunk's data has then been copied into the writer).  The
+// return value is the last docid the caller may merge into this chunk
+// (docid(-1) for the last chunk).
+func getChunk(table plTable, term string, did uint32, adding bool) (maxDid uint32, from *postlistChunkReader, to *postlistChunkWriter, err error) {
+	key := PostlistChunkKey(term, did)
+	if _, err = table.find(key, 1); err != nil {
+		return
+	}
+	curKey := table.Key()
+	firstDidInChunk, ok := postlistKeyDid(curKey, term)
+	if !ok {
+		if !adding {
+			return 0, nil, nil, errors.New("glass: DatabaseCorruptError: Attempted to delete or modify an entry in a non-existent posting list for " + term)
+		}
+		// The posting list does not exist yet.
+		return ^uint32(0), nil, newPostlistChunkWriter(nil, true, term, true), nil
+	}
+	isFirstChunk := firstDidInChunk == 0 || bytesEqual(curKey, PostlistKey(term))
+	tag, err := table.tagAtCursor()
+	if err != nil {
+		return
+	}
+	pos := 0
+	if isFirstChunk {
+		var n int
+		_, _, n = readStartOfFirstChunkTag(tag)
+		firstDidInChunk, pos = firstDidOfFirstChunk(tag[n:])
+		pos += n
+	} else {
+		pos = 0
+	}
+	lastDidInChunk, isLastChunk, n := readStartOfChunkTag(tag[pos:], firstDidInChunk)
+	to = newPostlistChunkWriter(curKey, isFirstChunk, term, isLastChunk)
+	if did > lastDidInChunk {
+		to.rawAppend(firstDidInChunk, lastDidInChunk, tag[pos+n:])
+	} else {
+		from = newPostlistChunkReader(firstDidInChunk, tag[pos+n:])
+	}
+	if isLastChunk {
+		return ^uint32(0), from, to, nil
+	}
+	nextKey, err := table.nextKey()
+	if err != nil {
+		return
+	}
+	if nextKey == nil {
+		return 0, nil, nil, errors.New("glass: DatabaseCorruptError: Expected another key but found none")
+	}
+	firstDidOfNextChunk, ok := postlistKeyDid(nextKey, term)
+	if !ok {
+		return 0, nil, nil, errors.New("glass: DatabaseCorruptError: Expected another key with the same term name but found a different one")
+	}
+	return firstDidOfNextChunk - 1, from, to, nil
+}
+
+// mergeDoclenChanges is GlassPostListTable::merge_doclen_changes.
+func mergeDoclenChanges(table plTable, doclens map[uint32]uint32) error {
+	if len(doclens) == 0 {
+		return nil
+	}
+	currentKey := PostlistKey("")
+	if _, found, _ := table.Get(currentKey); !found {
+		if err := table.Set(currentKey, []byte{0, 0, 0, 0x31, 0}); err != nil {
 			return err
 		}
 	}
-	c.loaded = true
-	return nil
-}
-
-// mergeChunkStream copies a chunk's entries through the changes that belong
-// to it into pieces, without decoding the chunk into memory first.  The
-// chunk's entry data starts at tag[off:]; dids is the sorted list of changed
-// docids for this chunk and vals[i] is the matching final wdf (-1 removes the
-// posting).  New chunk data is appended to scratch, so all pieces of one
-// posting-list merge share a reusable arena.  This is the streaming
-// equivalent of libxapian's PostlistChunkReader + PostlistChunkWriter, with
-// the varint decode inlined because it runs over every entry of every
-// rewritten chunk.
-func mergeChunkStream(tag []byte, off int, firstDid, lastDid uint32, dids []uint32, vals []int64, pieces []plPiece, scratch []byte) ([]plPiece, []byte, error) {
-	// Fast path matching PostlistChunkWriter's raw_append shortcut: when all
-	// changes append after the chunk's last entry, the existing entry data
-	// is copied verbatim (no decoding) and only the new entries are encoded.
-	// This is the common case while indexing.
-	if off < len(tag) && len(dids) > 0 && dids[0] > lastDid {
-		oldData := tag[off:]
-		pieceStart := len(scratch)
-		var firstOut, curOut uint32
-		started := false
-		if len(oldData) >= plChunkSize {
-			// The old chunk is full: it is flushed unchanged, and the new
-			// entries start a fresh chunk.
-			pieces = append(pieces, plPiece{firstDid: firstDid, lastDid: lastDid, data: oldData})
-		} else {
-			scratch = append(scratch, oldData...)
-			firstOut = firstDid
-			curOut = lastDid
-			started = true
-		}
-		for i := range dids {
-			wdf := vals[i]
-			if wdf < 0 {
-				continue
-			}
-			did := dids[i]
-			if !started {
-				started = true
-				firstOut = did
-				pieceStart = len(scratch)
-			} else if len(scratch)-pieceStart >= plChunkSize {
-				pieces = append(pieces, plPiece{firstDid: firstOut, lastDid: curOut, data: scratch[pieceStart:len(scratch)]})
-				pieceStart = len(scratch)
-				firstOut = did
-			} else {
-				scratch = AppendUint(scratch, uint64(did-curOut-1))
-			}
-			curOut = did
-			scratch = AppendUint(scratch, uint64(wdf))
-		}
-		if started {
-			pieces = append(pieces, plPiece{firstDid: firstOut, lastDid: curOut, data: scratch[pieceStart:len(scratch)]})
-		}
-		return pieces, scratch, nil
+	dids := make([]uint32, 0, len(doclens))
+	for did := range doclens {
+		dids = append(dids, did)
 	}
-
-	// General path: walk the old entries and the changes together, emitting
-	// the merged entries into scratch with libxapian's chunking rule.
-	pieceStart := len(scratch)
-	var firstOut, curOut uint32
-	started := false
-
-	pos := off
-	end := len(tag)
-	oldOK := pos < end
-	var oldDid, oldWdf uint32
-	if oldOK {
-		oldDid = firstDid
-		// First entry: wdf only (no did delta).
-		c := tag[pos]
-		pos++
-		v := uint64(c & 0x7f)
-		shift := uint(7)
-		for c >= 0x80 {
-			if pos >= end {
-				return pieces, scratch, fmt.Errorf("%w: truncated chunk", ErrCorruptData)
-			}
-			c = tag[pos]
-			pos++
-			v |= uint64(c&0x7f) << shift
-			shift += 7
-		}
-		oldWdf = uint32(v)
-	}
-
-	// emit appends one (did, wdf) to the current piece in scratch.
-	emit := func(did, wdf uint32) {
-		if !started {
-			started = true
-			firstOut = did
-			pieceStart = len(scratch)
-		} else if len(scratch)-pieceStart >= plChunkSize {
-			pieces = append(pieces, plPiece{firstDid: firstOut, lastDid: curOut, data: scratch[pieceStart:len(scratch)]})
-			pieceStart = len(scratch)
-			firstOut = did
-		} else {
-			scratch = AppendUint(scratch, uint64(did-curOut-1))
-		}
-		curOut = did
-		scratch = AppendUint(scratch, uint64(wdf))
-	}
-
-	j := 0
-	nd := len(dids)
-	for oldOK {
-		// Changes that sort before this old entry.
-		for j < nd && dids[j] < oldDid {
-			if w := vals[j]; w >= 0 {
-				emit(dids[j], uint32(w))
-			}
-			j++
-		}
-		if j < nd && dids[j] == oldDid {
-			// Replace (or remove) this entry.
-			if w := vals[j]; w >= 0 {
-				emit(oldDid, uint32(w))
-			}
-			j++
-		} else {
-			emit(oldDid, oldWdf)
-		}
-		if pos >= end {
-			break
-		}
-		// Next old entry: did delta then wdf.
-		c := tag[pos]
-		pos++
-		inc := uint64(c & 0x7f)
-		shift := uint(7)
-		for c >= 0x80 {
-			if pos >= end {
-				return pieces, scratch, fmt.Errorf("%w: truncated chunk", ErrCorruptData)
-			}
-			c = tag[pos]
-			pos++
-			inc |= uint64(c&0x7f) << shift
-			shift += 7
-		}
-		oldDid += uint32(inc) + 1
-		if pos >= end {
-			return pieces, scratch, fmt.Errorf("%w: truncated chunk", ErrCorruptData)
-		}
-		c = tag[pos]
-		pos++
-		v := uint64(c & 0x7f)
-		shift = 7
-		for c >= 0x80 {
-			if pos >= end {
-				return pieces, scratch, fmt.Errorf("%w: truncated chunk", ErrCorruptData)
-			}
-			c = tag[pos]
-			pos++
-			v |= uint64(c&0x7f) << shift
-			shift += 7
-		}
-		oldWdf = uint32(v)
-	}
-	for ; j < nd; j++ {
-		if w := vals[j]; w >= 0 {
-			emit(dids[j], uint32(w))
-		}
-	}
-	if started {
-		pieces = append(pieces, plPiece{firstDid: firstOut, lastDid: curOut, data: scratch[pieceStart:len(scratch)]})
-	}
-	return pieces, scratch, nil
-}
-
-// reflowChunk splits entries into chunks with libxapian's rule
-// (PostlistChunkWriter::append): a chunk is flushed once its entry data has
-// reached limit bytes, immediately before the next entry.  limit is normally
-// plChunkSize; EncodePostingList passes its own value for re-encoding tests.
-func reflowChunk(entries []PostlistEntry, limit int) []plPiece {
-	var pieces []plPiece
-	var data []byte
-	var firstDid, curDid uint32
-	started := false
-	for _, e := range entries {
-		if !started {
-			started = true
-			firstDid = e.DocID
-		} else if len(data) >= limit {
-			pieces = append(pieces, plPiece{firstDid: firstDid, lastDid: curDid, data: data})
-			data = nil
-			firstDid = e.DocID
-		} else {
-			data = AppendUint(data, uint64(e.DocID-curDid-1))
-		}
-		curDid = e.DocID
-		data = AppendUint(data, uint64(e.Wdf))
-	}
-	if started {
-		pieces = append(pieces, plPiece{firstDid: firstDid, lastDid: curDid, data: data})
-	}
-	return pieces
-}
-
-// encodePLChunkTag builds a chunk's on-disk tag.  First chunks carry the
-// termfreq/collectionfreq (zero for the document length list) and first did;
-// continuation chunks carry only the generic chunk header.
-func encodePLChunkTag(isFirst bool, tf uint32, cf uint64, isLast bool, firstDid, lastDid uint32, data []byte) []byte {
-	var tag []byte
-	if isFirst {
-		tag = AppendUint(tag, uint64(tf))
-		tag = AppendUint(tag, cf)
-		tag = AppendUint(tag, uint64(firstDid)-1)
-	}
-	tag = AppendBool(tag, isLast)
-	tag = AppendUint(tag, uint64(lastDid-firstDid))
-	tag = append(tag, data...)
-	return tag
-}
-
-// mergePostlist applies tc's changes to term's posting list (term == "" is
-// the document length list), rewriting only the chunks that contain changes
-// and leaving every other chunk's bytes untouched, as
-// GlassPostListTable::merge_changes / merge_doclen_changes do.
-func (db *DB) mergePostlist(term string, tc *plTermChanges) error {
-	w := db.writers[Postlist]
-	arena := w.tagArena[:0]
-	chunks, err := readPLChunks(w, term, &arena)
+	sort.Slice(dids, func(i, j int) bool { return dids[i] < dids[j] })
+	var from *postlistChunkReader
+	var to *postlistChunkWriter
+	maxDid, from, to, err := getChunk(table, "", dids[0], true)
 	if err != nil {
 		return err
 	}
-
-	var oldTF uint32
-	var oldCF uint64
-	if len(chunks) > 0 {
-		oldTF, oldCF = chunks[0].tf, chunks[0].cf
-	}
-	newTF := int64(oldTF) + tc.tfDelta
-	newCF := int64(oldCF) + tc.cfDelta
-	if term != "" {
-		if newTF < 0 || newCF < 0 {
-			return fmt.Errorf("glass: posting list %q: corrupt frequencies", term)
-		}
-		if newTF == 0 {
-			// All postings removed: drop the whole posting list.
-			for i := range chunks {
-				if chunks[i].isDummy {
-					continue
+	for _, did := range dids {
+	nextDoclenChunk:
+		for from != nil && !from.isAtEnd() {
+			copyDid := from.getDocID()
+			if copyDid >= did {
+				if copyDid == did {
+					from.next()
 				}
-				if err := w.Delete(chunks[i].key); err != nil {
+				break
+			}
+			if err := to.append(table, copyDid, from.getWDF()); err != nil {
+				return err
+			}
+			from.next()
+		}
+		if (from == nil || from.isAtEnd()) && did > maxDid {
+			if err := to.flush(table); err != nil {
+				return err
+			}
+			maxDid, from, to, err = getChunk(table, "", did, false)
+			if err != nil {
+				return err
+			}
+			goto nextDoclenChunk
+		}
+		if newDoclen := doclens[did]; newDoclen != DeletedPosting {
+			if err := to.append(table, did, newDoclen); err != nil {
+				return err
+			}
+		}
+	}
+	return drainAndFlush(table, from, to)
+}
+
+// drainAndFlush copies a reader's remaining entries into the writer and
+// flushes it (the tail of merge_changes / merge_doclen_changes).
+func drainAndFlush(table plTable, from *postlistChunkReader, to *postlistChunkWriter) error {
+	if from != nil {
+		for !from.isAtEnd() {
+			if err := to.append(table, from.getDocID(), from.getWDF()); err != nil {
+				return err
+			}
+			from.next()
+		}
+	}
+	return to.flush(table)
+}
+
+// mergeChanges is GlassPostListTable::merge_changes.
+func mergeChanges(table plTable, term string, changes *PostingChanges) error {
+	// Update the first chunk's header with the frequency deltas.
+	{
+		currentKey := PostlistKey(term)
+		tag, _, err := table.Get(currentKey)
+		if err != nil {
+			return err
+		}
+		headerEnd := 0
+		termfreq, collfreq := uint32(0), int64(0)
+		firstdid, lastdid := uint32(1), uint32(1)
+		islast := true
+		if len(tag) != 0 {
+			var n, n2 int
+			var cf uint64
+			termfreq, cf, n = readStartOfFirstChunkTag(tag)
+			collfreq = int64(cf)
+			firstdid, n2 = firstDidOfFirstChunk(tag[n:])
+			var n3 int
+			lastdid, islast, n3 = readStartOfChunkTag(tag[n+n2:], firstdid)
+			headerEnd = n + n2 + n3
+		}
+		termfreq += uint32(changes.tfDelta)
+		if termfreq == 0 {
+			if islast {
+				return table.Delete(currentKey)
+			}
+			// MutableGlassCursor: delete the first chunk and every
+			// continuation chunk of the term.
+			found, err := table.find(currentKey, 1)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return nil // Reduce damage!
+			}
+			for {
+				key := append([]byte(nil), table.Key()...)
+				if _, ok := postlistKeyDid(key, term); !ok {
+					break
+				}
+				if err := table.Delete(key); err != nil {
 					return err
+				}
+				next, err := table.nextKey()
+				if err != nil {
+					return err
+				}
+				if next == nil {
+					break
 				}
 			}
 			return nil
 		}
-	}
-	if len(chunks) == 0 {
-		if tc.tfDelta == 0 && term != "" {
-			return nil // nothing to do for a list that never existed
+		collfreq += changes.cfDelta
+		newhdr := makeStartOfFirstChunk(termfreq, uint64(collfreq), firstdid)
+		newhdr = append(newhdr, makeStartOfChunk(islast, firstdid, lastdid)...)
+		newTag := newhdr
+		if headerEnd != len(tag) {
+			newTag = make([]byte, 0, len(newhdr)+len(tag)-headerEnd)
+			newTag = append(newTag, newhdr...)
+			newTag = append(newTag, tag[headerEnd:]...)
 		}
-		// libxapian adds a dummy first chunk (first_did = last_did = 1,
-		// last-chunk flag set) before merging into a new posting list.
-		chunks = []plChunk{{
-			key:      PostlistKey(term),
-			isFirst:  true,
-			isDummy:  true,
-			firstDid: 1,
-			lastDid:  1,
-			isLast:   true,
-		}}
-	}
-
-	// Map the sorted changed docids onto the chunks: a change belongs to the
-	// chunk whose range contains it (the last chunk starts at or before it).
-	changes := tc.changes
-	dids := make([]uint32, 0, len(changes))
-	for did := range changes {
-		dids = append(dids, did)
-	}
-	sort.Slice(dids, func(i, j int) bool { return dids[i] < dids[j] })
-	vals := make([]int64, len(dids))
-	for i, did := range dids {
-		vals[i] = changes[did]
-	}
-
-	touched := make([]bool, len(chunks))
-	segStart := make([]int, len(chunks))
-	segEnd := make([]int, len(chunks))
-	idx := 0
-	for ci := range chunks {
-		var limit uint32 = ^uint32(0)
-		if ci+1 < len(chunks) {
-			limit = chunks[ci+1].firstDid - 1
-		}
-		segStart[ci] = idx
-		for idx < len(dids) && dids[idx] <= limit {
-			idx++
-		}
-		segEnd[ci] = idx
-		touched[ci] = idx > segStart[ci]
-	}
-	// A touched chunk's entries are needed: load its tag before any table
-	// mutation invalidates the cursor/key lookups.
-	for ci := range chunks {
-		if touched[ci] && !chunks[ci].isDummy && !chunks[ci].loaded {
-			if err := ensurePLChunk(w, &chunks[ci], &arena); err != nil {
-				return err
-			}
-		}
-	}
-
-	// Build the final chunk list: untouched chunks are references (their
-	// tags are loaded only if they must be rewritten), a touched chunk's
-	// merged entries are re-flowed with the native rule.  New entry data
-	// goes into the Writer's reusable scratch arena.
-	type finalChunk struct {
-		firstDid uint32
-		lastDid  uint32
-		data     []byte
-		orig     int // index into chunks, or -1 when re-flowed
-	}
-	bound := 32
-	for ci := range chunks {
-		if !touched[ci] && !chunks[ci].isDummy && chunks[ci].loaded {
-			continue
-		}
-		segLen := segEnd[ci] - segStart[ci]
-		if chunks[ci].isDummy {
-			bound += 16*segLen + 32
-		} else if touched[ci] {
-			bound += len(chunks[ci].tag) - chunks[ci].dataOff + 16*segLen + 64
-		}
-	}
-	scratch := w.plScratch[:0]
-	if cap(scratch) < bound {
-		scratch = make([]byte, 0, bound)
-	}
-	var finals []finalChunk
-	for ci := range chunks {
-		if !touched[ci] {
-			if !chunks[ci].isDummy {
-				finals = append(finals, finalChunk{firstDid: chunks[ci].firstDid, orig: ci})
-			}
-			continue
-		}
-		segD := dids[segStart[ci]:segEnd[ci]]
-		segV := vals[segStart[ci]:segEnd[ci]]
-		var pieces []plPiece
-		if chunks[ci].isDummy {
-			// No old entries: append the changes with the same split rule.
-			pieceStart := len(scratch)
-			var firstOut, curOut uint32
-			started := false
-			for i, did := range segD {
-				wdf := segV[i]
-				if wdf < 0 {
-					continue
-				}
-				if !started {
-					started = true
-					firstOut = did
-					pieceStart = len(scratch)
-				} else if len(scratch)-pieceStart >= plChunkSize {
-					pieces = append(pieces, plPiece{firstDid: firstOut, lastDid: curOut, data: scratch[pieceStart:len(scratch)]})
-					pieceStart = len(scratch)
-					firstOut = did
-				} else {
-					scratch = AppendUint(scratch, uint64(did-curOut-1))
-				}
-				curOut = did
-				scratch = AppendUint(scratch, uint64(wdf))
-			}
-			if started {
-				pieces = append(pieces, plPiece{firstDid: firstOut, lastDid: curOut, data: scratch[pieceStart:len(scratch)]})
-			}
-		} else {
-			pieces, scratch, err = mergeChunkStream(chunks[ci].tag, chunks[ci].dataOff, chunks[ci].firstDid, chunks[ci].lastDid, segD, segV, pieces, scratch)
-			if err != nil {
-				return err
-			}
-		}
-		for _, p := range pieces {
-			finals = append(finals, finalChunk{
-				firstDid: p.firstDid,
-				lastDid:  p.lastDid,
-				data:     p.data,
-				orig:     -1,
-			})
-		}
-	}
-	w.plScratch = scratch
-
-	if len(finals) == 0 {
-		for i := range chunks {
-			if chunks[i].isDummy {
-				continue
-			}
-			if err := w.Delete(chunks[i].key); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	// Untouched chunks that become the first or last chunk need their tag
-	// (first chunk: frequency header; last chunk: is_last flag).  Load them
-	// before any old key is deleted.
-	nFinal := len(finals)
-	for j := range finals {
-		f := &finals[j]
-		if f.orig < 0 {
-			continue
-		}
-		isLast := j == nFinal-1
-		if j == 0 || (isLast && f.orig != len(chunks)-1) {
-			if err := ensurePLChunk(w, &chunks[f.orig], &arena); err != nil {
-				return err
-			}
-		}
-	}
-
-	// All chunk tags have been read; keep the arena capacity for reuse.
-	w.tagArena = arena
-
-	// Remove old chunk keys that no longer exist.
-	newKeySet := make(map[string]bool, nFinal)
-	for j := range finals {
-		if j == 0 {
-			newKeySet[string(PostlistKey(term))] = true
-		} else {
-			newKeySet[string(PostlistChunkKey(term, finals[j].firstDid))] = true
-		}
-	}
-	for i := range chunks {
-		if chunks[i].isDummy {
-			continue
-		}
-		if !newKeySet[string(chunks[i].key)] {
-			if err := w.Delete(chunks[i].key); err != nil {
-				return err
-			}
-		}
-	}
-
-	// Write the new or changed chunks.  The tag is assembled in the Writer's
-	// scratch buffer because Writer.Set copies it into the B-tree block.
-	buildTag := func(isFirst, isLast bool, firstDid, lastDid uint32, data []byte) []byte {
-		b := w.tagBuf[:0]
-		if isFirst {
-			tf := uint32(0)
-			var cf uint64
-			if term != "" {
-				tf = uint32(newTF)
-				cf = uint64(newCF)
-			}
-			b = AppendUint(b, uint64(tf))
-			b = AppendUint(b, cf)
-			b = AppendUint(b, uint64(firstDid)-1)
-		}
-		b = AppendBool(b, isLast)
-		b = AppendUint(b, uint64(lastDid-firstDid))
-		b = append(b, data...)
-		w.tagBuf = b
-		return b
-	}
-	for j := range finals {
-		f := &finals[j]
-		isLast := j == nFinal-1
-		if f.orig >= 0 {
-			ci := f.orig
-			if j > 0 {
-				if isLast == (ci == len(chunks)-1) {
-					// Untouched middle chunk (or last chunk staying last):
-					// its key, header and data are already on disk.
-					continue
-				}
-				c := &chunks[ci]
-				tag := buildTag(false, true, c.firstDid, c.lastDid, c.tag[c.dataOff:])
-				if err := w.Set(c.key, tag); err != nil {
-					return err
-				}
-				continue
-			}
-			c := &chunks[ci]
-			tag := buildTag(true, isLast, c.firstDid, c.lastDid, c.tag[c.dataOff:])
-			if err := w.Set(PostlistKey(term), tag); err != nil {
-				return err
-			}
-			continue
-		}
-		key := PostlistChunkKey(term, f.firstDid)
-		if j == 0 {
-			key = PostlistKey(term)
-		}
-		tag := buildTag(j == 0, isLast, f.firstDid, f.lastDid, f.data)
-		if err := w.Set(key, tag); err != nil {
+		if err := table.Set(currentKey, newTag); err != nil {
 			return err
 		}
 	}
+
+	dids := changes.sortedDids()
+	var from *postlistChunkReader
+	var to *postlistChunkWriter
+	maxDid, from, to, err := getChunk(table, term, dids[0], false)
+	if err != nil {
+		return err
+	}
+	for _, did := range dids {
+	nextChunk:
+		for from != nil && !from.isAtEnd() {
+			copyDid := from.getDocID()
+			if copyDid >= did {
+				if copyDid == did {
+					from.next()
+				}
+				break
+			}
+			if err := to.append(table, copyDid, from.getWDF()); err != nil {
+				return err
+			}
+			from.next()
+		}
+		if (from == nil || from.isAtEnd()) && did > maxDid {
+			if err := to.flush(table); err != nil {
+				return err
+			}
+			maxDid, from, to, err = getChunk(table, term, did, false)
+			if err != nil {
+				return err
+			}
+			goto nextChunk
+		}
+		if newWdf := changes.plChanges[did]; newWdf != DeletedPosting {
+			if err := to.append(table, did, newWdf); err != nil {
+				return err
+			}
+		}
+	}
+	return drainAndFlush(table, from, to)
+}
+
+// memTable is an in-memory table with the Writer's cursor interface, so the
+// posting-list merge can be exercised without a file (EncodePostingList).
+type memTable struct {
+	keys []string
+	tags map[string][]byte
+	pos  int // cursor position, -1 before the first key
+}
+
+func newMemTable() *memTable { return &memTable{tags: map[string][]byte{}, pos: -1} }
+
+func (m *memTable) locate(key []byte) int {
+	return sort.SearchStrings(m.keys, string(key))
+}
+
+func (m *memTable) find(key []byte, comp int) (bool, error) {
+	i := m.locate(key)
+	if i < len(m.keys) && m.keys[i] == string(key) {
+		m.pos = i
+		return true, nil
+	}
+	m.pos = i - 1
+	return false, nil
+}
+
+func (m *memTable) Key() []byte {
+	if m.pos < 0 || m.pos >= len(m.keys) {
+		return nil
+	}
+	return []byte(m.keys[m.pos])
+}
+
+func (m *memTable) tagAtCursor() ([]byte, error) {
+	return append([]byte(nil), m.tags[m.keys[m.pos]]...), nil
+}
+
+func (m *memTable) nextKey() ([]byte, error) {
+	m.pos++
+	if m.pos >= len(m.keys) {
+		return nil, nil
+	}
+	return []byte(m.keys[m.pos]), nil
+}
+
+func (m *memTable) Get(key []byte) ([]byte, bool, error) {
+	tag, ok := m.tags[string(key)]
+	return tag, ok, nil
+}
+
+func (m *memTable) Set(key, tag []byte) error {
+	k := string(key)
+	if _, ok := m.tags[k]; !ok {
+		m.keys = append(m.keys, k)
+		sort.Strings(m.keys)
+	}
+	m.tags[k] = append([]byte(nil), tag...)
 	return nil
+}
+
+func (m *memTable) Delete(key []byte) error {
+	k := string(key)
+	if _, ok := m.tags[k]; ok {
+		delete(m.tags, k)
+		for i := range m.keys {
+			if m.keys[i] == k {
+				m.keys = append(m.keys[:i], m.keys[i+1:]...)
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// entries returns the stored chunks in key order.
+func (m *memTable) entries() (firstKey, firstTag []byte, keys, tags [][]byte) {
+	for i, k := range m.keys {
+		if i == 0 {
+			firstKey, firstTag = []byte(k), m.tags[k]
+		} else {
+			keys = append(keys, []byte(k))
+			tags = append(tags, m.tags[k])
+		}
+	}
+	return
 }

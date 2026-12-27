@@ -1,15 +1,19 @@
 // Copyright (C) The Xapian developers (original C++ code).
 // Copyright (C) 2026 unphp (Go port).
 //
-// Ported from xapian-core 2.2.1: backends/glass/glass_inverter.cc, glass_docdata.cc, glass_termlist.cc, glass_valuemanager.cc.
-// commit path: inverter, termlist/docdata/value writes
+// Ported from xapian-core 2.2.1: backends/glass/glass_database.cc
+// (GlassWritableDatabase::commit, flush_postlist_changes, apply,
+// add_document_, delete_document, replace_document, cancel),
+// glass_termlisttable.cc (set_termlist), glass_version.cc (write) and
+// api/database.cc (the commit's failure handling).  The pending changes
+// themselves live in inverter.go, postlist_merge.go and valuewriter.go.
+
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package glass
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -39,13 +43,18 @@ func (db *DB) Commit() (err error) {
 	return db.commit()
 }
 
+// commit is GlassWritableDatabase::commit() → flush_postlist_changes() →
+// apply(): the staged documents are replayed into the Inverter and the value
+// manager exactly as the native add_document_ / replace_document /
+// delete_document do at call time, then flushed into the tables and the
+// revision is written.
 func (db *DB) commit() error {
 	if db.closed {
 		return ErrClosed
 	}
 	if !db.HasChanges() {
-		// GlassDatabase::apply(): a commit with no modifications does nothing
-		// — no new revision, no changeset.
+		// A commit with no modifications does nothing — no new revision, no
+		// changeset.
 		return nil
 	}
 	newRev := db.baseRev + 1
@@ -56,99 +65,89 @@ func (db *DB) commit() error {
 		return err
 	}
 
-	// 1. Posting-list changes per term (libxapian's Inverter): for each
-	// changed document its final wdf (or removal) and the net term- and
-	// collection-frequency deltas for the first chunk's header.
-	plChanges := newPLChangeSet()
-	docLens := map[uint32]int64{} // -1 = delete
-	valuesChanged := map[uint32]bool{}
-	// valuesRemoved records, per slot, the documents that had a value in it
-	// before this commit (deleted or replaced documents whose used slots
-	// were read from the termlist table); their value may go away.
-	valuesRemoved := map[uint32]map[uint32]bool{}
+	postlist := db.writers[Postlist]
+	position := db.writers[Position]
+	termlist := db.writers[Termlist]
+	docdata := db.writers[Docdata]
+	inv := NewInverter()
+	values := NewValueWriter(postlist, termlist)
+	version := db.version
 
-	// Deleted documents: their postings go.
-	deletedOldLen := map[uint32]uint64{}
-	replacedOldLen := map[uint32]uint64{}
+	// value_stats needs every touched slot's current statistics; the value
+	// manager reads them on first use (get_value_stats).
+	//
+	// Deleted documents, in docid order (GlassWritableDatabase::
+	// delete_document).  A document that is deleted and staged again is
+	// handled by the deletion here and added afresh below, as the native
+	// calls would.
+	deleted := make([]uint32, 0, len(db.deleted))
 	for did := range db.deleted {
-		old, err := db.readDoc(did)
-		if err != nil {
-			continue
-		}
-		for _, tp := range old.terms {
-			plChanges.term(tp.Term).remove(did, tp.Wdf)
-		}
-		deletedOldLen[did] = uint64(old.rec.DocLen)
-		docLens[did] = -1
+		deleted = append(deleted, did)
 	}
-	// Replaced documents: subtract old, add new.
+	sort.Slice(deleted, func(i, j int) bool { return deleted[i] < deleted[j] })
+	for _, did := range deleted {
+		// docdata_table.delete_document_data(did)
+		if err := docdata.Delete(DocDataKey(did)); err != nil {
+			return err
+		}
+		if err := values.DeleteDocument(did); err != nil {
+			return err
+		}
+		old, err := db.readDoc(did)
+		if err == nil {
+			// version_file.delete_document(termlist.get_doclength())
+			version.deleteDocument(uint64(old.rec.DocLen))
+			for _, tp := range old.terms {
+				inv.DeletePositionlist(did, tp.Term)
+				inv.RemovePosting(did, tp.Term, tp.Wdf)
+			}
+		}
+		// termlist_table.delete_termlist(did): the termlist and the used
+		// slots entry.
+		if err := termlist.Delete(TermlistKey(did)); err != nil {
+			return err
+		}
+		if err := termlist.Delete(UsedSlotsKey(did)); err != nil {
+			return err
+		}
+		inv.DeleteDoclength(did)
+	}
+
+	// Added and replaced documents, in docid order.
 	ids := make([]uint32, 0, len(db.docs))
 	for did := range db.docs {
 		ids = append(ids, did)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	// Per-document merge scratch (reused across documents).
-	var tpBuf []termPosting
-	var tlBuf []TermListEntry
-	var posBuf []uint32
-	var slotsBuf []uint32
-	maxWdfByID := make([]uint32, len(ids))
-	for idi, did := range ids {
+	for _, did := range ids {
 		sd := db.docs[did]
-		var oldTerms map[string]uint32
-		if old, err := db.readDoc(did); err == nil {
-			replacedOldLen[did] = uint64(old.rec.DocLen)
-			if len(old.terms) > 0 {
-				oldTerms = make(map[string]uint32, len(old.terms))
-				for _, tp := range old.terms {
-					oldTerms[tp.Term] += tp.Wdf
-				}
-			}
-			// Old positions and values must go.
-			for _, tp := range old.terms {
-				if err := db.writers[Position].Delete(PositionKey(did, tp.Term)); err != nil {
-					return err
-				}
-			}
-			if tag, found, _ := db.writers[Termlist].Get(UsedSlotsKey(did)); found {
-				for _, slot := range DecodeUsedSlots(tag) {
-					valuesChanged[slot] = true
-					if valuesRemoved[slot] == nil {
-						valuesRemoved[slot] = map[uint32]bool{}
-					}
-					valuesRemoved[slot][did] = true
-				}
-			}
-		}
-		// Terms are merged like Xapian::Document does: a term listed twice
-		// has its wdfs added and its positions concatenated.  The document's
-		// term list is copied into tpBuf, sorted once, and walked group by
-		// group; the scratch slices are reused between documents.
-		tpBuf = append(tpBuf[:0], sd.terms...)
-		sort.Slice(tpBuf, func(i, j int) bool { return tpBuf[i].Term < tpBuf[j].Term })
+		// The document's terms as Xapian::Document::termlist_begin() sees
+		// them: sorted, a term listed twice has its wdfs added and its
+		// positions concatenated (sorted, without duplicates).
+		tp := append([]termPosting(nil), sd.terms...)
+		sort.Slice(tp, func(i, j int) bool { return tp[i].Term < tp[j].Term })
 		tl := tlBuf[:0]
-		var newLen uint32
-		var maxWdf uint32
-		for i := 0; i < len(tpBuf); {
+		positions := map[string][]uint32{}
+		var newDoclen, maxWdf uint32
+		for i := 0; i < len(tp); {
 			j := i + 1
-			term := tpBuf[i].Term
-			wdf := tpBuf[i].Wdf
-			for j < len(tpBuf) && tpBuf[j].Term == term {
-				wdf += tpBuf[j].Wdf
+			term := tp[i].Term
+			wdf := tp[i].Wdf
+			for j < len(tp) && tp[j].Term == term {
+				wdf += tp[j].Wdf
 				j++
 			}
 			tl = append(tl, TermListEntry{Term: term, Wdf: wdf})
-			newLen += wdf
+			newDoclen += wdf
 			if wdf > maxWdf {
 				maxWdf = wdf
 			}
-			pos := posBuf[:0]
+			var pos []uint32
 			for k := i; k < j; k++ {
-				pos = append(pos, tpBuf[k].Pos...)
+				pos = append(pos, tp[k].Pos...)
 			}
 			if len(pos) > 1 {
 				sort.Slice(pos, func(a, b int) bool { return pos[a] < pos[b] })
-				// Drop duplicate positions.
 				k := 1
 				for a := 1; a < len(pos); a++ {
 					if pos[a] != pos[k-1] {
@@ -158,135 +157,143 @@ func (db *DB) commit() error {
 				}
 				pos = pos[:k]
 			}
-			if len(pos) > 0 {
-				if err := db.writers[Position].Set(PositionKey(did, term), EncodePositions(pos)); err != nil {
-					return err
-				}
-			}
-			posBuf = pos[:0]
+			positions[term] = pos
 			i = j
 		}
-		maxWdfByID[idi] = maxWdf
-		// Posting-list changes for this document (Inverter::replace_document):
-		// terms present before and after with the same wdf are untouched;
-		// a changed wdf updates the posting; old-only terms are removed and
-		// new-only terms added.
-		for term, oldWdf := range oldTerms {
-			i := sort.Search(len(tl), func(k int) bool { return tl[k].Term >= term })
-			if i < len(tl) && tl[i].Term == term {
-				if tl[i].Wdf != oldWdf {
-					plChanges.term(term).update(did, oldWdf, tl[i].Wdf)
-				}
-			} else {
-				plChanges.term(term).remove(did, oldWdf)
-			}
-		}
-		for _, e := range tl {
-			if oldTerms != nil {
-				if _, ok := oldTerms[e.Term]; ok {
-					continue
-				}
-			}
-			plChanges.term(e.Term).add(did, e.Wdf)
-		}
-		docLens[did] = int64(newLen)
-		sd.rec.DocLen = newLen
-		// Like GlassDocDataTable, empty document data is not stored at all
-		// (a replacement with empty data deletes the entry).
-		if sd.rec.Data != "" {
-			if err := db.writers[Docdata].Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
-				return err
-			}
-		} else if err := db.writers[Docdata].Delete(DocDataKey(did)); err != nil {
-			return err
-		}
-		if err := db.writers[Termlist].Set(TermlistKey(did), EncodeTermList(newLen, tl)); err != nil {
-			return err
-		}
 		tlBuf = tl[:0]
-		slots := slotsBuf[:0]
+		sd.rec.DocLen = newDoclen
+		// The document's values in ascending slot order.
+		var vals []SlotValue
 		for slot := range sd.rec.Values {
-			slots = append(slots, slot)
-			valuesChanged[slot] = true
+			vals = append(vals, SlotValue{Slot: slot, Value: sd.rec.Values[slot]})
 		}
-		sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
-		if len(slots) > 0 {
-			if err := db.writers[Termlist].Set(UsedSlotsKey(did), EncodeUsedSlots(slots)); err != nil {
+		sort.Slice(vals, func(i, j int) bool { return vals[i].Slot < vals[j].Slot })
+
+		old, err := db.readDoc(did)
+		replacing := err == nil && old != nil
+		if _, wasDeleted := db.deleted[did]; wasDeleted || !replacing {
+			// GlassWritableDatabase::add_document_.
+			// docdata_table.replace_document_data(did, document.get_data())
+			if sd.rec.Data != "" {
+				if err := docdata.Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
+					return err
+				}
+			} else if err := docdata.Delete(DocDataKey(did)); err != nil {
 				return err
 			}
-		} else if err := db.writers[Termlist].Delete(UsedSlotsKey(did)); err != nil {
-			return err
-		}
-		slotsBuf = slots[:0]
-	}
-	// Deleted documents: remove their termlist, data, used slots and
-	// position lists (positions are keyed by term, so take the term list
-	// from the document as it was before deletion).
-	for did := range db.deleted {
-		if err := db.writers[Docdata].Delete(DocDataKey(did)); err != nil {
-			return err
-		}
-		if old, err := db.readDoc(did); err == nil {
-			for _, tp := range old.terms {
-				if err := db.writers[Position].Delete(PositionKey(did, tp.Term)); err != nil {
+			if err := values.AddDocument(did, vals); err != nil {
+				return err
+			}
+			for _, e := range tl {
+				// version_file.check_wdf(wdf)
+				version.checkWdf(e.Wdf)
+				inv.AddPosting(did, e.Term, e.Wdf)
+				if err := inv.SetPositionlist(position, did, e.Term, positions[e.Term], false); err != nil {
 					return err
 				}
 			}
-			for slot := range old.rec.Values {
-				valuesChanged[slot] = true
-				if valuesRemoved[slot] == nil {
-					valuesRemoved[slot] = map[uint32]bool{}
+			if err := db.setTermlist(did, tl, newDoclen); err != nil {
+				return err
+			}
+			inv.SetDoclength(did, newDoclen, true)
+			version.addDoc(newDoclen)
+			continue
+		}
+
+		// GlassWritableDatabase::replace_document for a document that
+		// exists: merge the old and new term lists term by term.
+		posModified := true
+		oldDoclen := old.rec.DocLen
+		version.deleteDocument(uint64(oldDoclen))
+		newDoclen2 := oldDoclen
+		oldTerms := old.terms
+		oi, ni := 0, 0
+		for oi < len(oldTerms) || ni < len(tl) {
+			var cmp int
+			if oi == len(oldTerms) {
+				cmp = 1
+			} else if ni == len(tl) {
+				cmp = -1
+			} else if oldTerms[oi].Term < tl[ni].Term {
+				cmp = -1
+			} else if oldTerms[oi].Term > tl[ni].Term {
+				cmp = 1
+			} else {
+				cmp = 0
+			}
+			switch {
+			case cmp < 0:
+				newDoclen2 -= oldTerms[oi].Wdf
+				inv.RemovePosting(did, oldTerms[oi].Term, oldTerms[oi].Wdf)
+				if posModified {
+					inv.DeletePositionlist(did, oldTerms[oi].Term)
 				}
-				valuesRemoved[slot][did] = true
+				oi++
+			case cmp > 0:
+				version.checkWdf(tl[ni].Wdf)
+				newDoclen2 += tl[ni].Wdf
+				inv.AddPosting(did, tl[ni].Term, tl[ni].Wdf)
+				if posModified {
+					if err := inv.SetPositionlist(position, did, tl[ni].Term, positions[tl[ni].Term], false); err != nil {
+						return err
+					}
+				}
+				ni++
+			default:
+				if oldTerms[oi].Wdf != tl[ni].Wdf {
+					newDoclen2 = newDoclen2 - oldTerms[oi].Wdf + tl[ni].Wdf
+					version.checkWdf(tl[ni].Wdf)
+					inv.UpdatePosting(did, tl[ni].Term, oldTerms[oi].Wdf, tl[ni].Wdf)
+				}
+				if posModified {
+					if err := inv.SetPositionlist(position, did, tl[ni].Term, positions[tl[ni].Term], true); err != nil {
+						return err
+					}
+				}
+				oi++
+				ni++
 			}
 		}
-		if err := db.writers[Termlist].Delete(TermlistKey(did)); err != nil {
+		if err := db.setTermlist(did, tl, newDoclen2); err != nil {
 			return err
 		}
-		if err := db.writers[Termlist].Delete(UsedSlotsKey(did)); err != nil {
+		if newDoclen2 != oldDoclen {
+			inv.SetDoclength(did, newDoclen2, false)
+		}
+		version.addDoc(newDoclen2)
+		sd.rec.DocLen = newDoclen2
+		// Update the document data.
+		if sd.rec.Data != "" {
+			if err := docdata.Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
+				return err
+			}
+		} else if err := docdata.Delete(DocDataKey(did)); err != nil {
+			return err
+		}
+		// Replace the values.
+		if err := values.ReplaceDocument(did, vals); err != nil {
 			return err
 		}
 	}
+	db.version = version
 
-	// 2. Update every affected posting list in place, rewriting only the
-	// chunks that contain changed documents (GlassPostListTable::merge_changes).
-	terms := make([]string, 0, len(plChanges.terms))
-	for t := range plChanges.terms {
-		terms = append(terms, t)
+	// flush_postlist_changes(): inverter.flush(postlist_table);
+	// inverter.flush_pos_lists(position_table).
+	if err := inv.Flush(postlist); err != nil {
+		return err
 	}
-	sort.Strings(terms)
-	for _, term := range terms {
-		if err := db.mergePostlist(term, plChanges.terms[term]); err != nil {
-			return err
-		}
+	if err := inv.FlushPosLists(position); err != nil {
+		return err
 	}
-
-	// 3. Document length list (GlassPostListTable::merge_doclen_changes).
-	if len(docLens) > 0 {
-		if err := db.mergePostlist("", &plTermChanges{changes: docLens}); err != nil {
-			return err
-		}
+	// apply(): value_manager.set_value_stats(value_stats);
+	// GlassDatabase::apply(): value_manager.merge_changes() and the
+	// other tables' pending changes.
+	if err := values.SetValueStats(); err != nil {
+		return err
 	}
-
-	// 4. Value streams and statistics for every touched slot: a deleted or
-	// replaced document's value goes (""), a staged document's value is
-	// written (ValueUpdater::update, merge_changes).
-	for slot := range valuesChanged {
-		changes := map[uint32]string{}
-		for did := range db.deleted {
-			changes[did] = ""
-		}
-		for _, did := range ids {
-			// A replaced document is updated in place (old value out, new
-			// value in); a fresh one is just added.
-			changes[did] = db.docs[did].rec.Values[slot]
-		}
-		if err := db.rebuildValueStream(slot, changes, valuesRemoved[slot]); err != nil {
-			return err
-		}
+	if err := values.MergeChanges(); err != nil {
+		return err
 	}
-
-	// 5. Spelling and synonyms.
 	if len(db.spellings) > 0 {
 		if err := db.applySpellings(); err != nil {
 			return err
@@ -297,57 +304,35 @@ func (db *DB) commit() error {
 			return err
 		}
 	}
-	// 6. Metadata lives in the postlist table under 00 c0 <key>.
+	// Metadata lives in the postlist table under 00 c0 <key>.
 	for k, v := range db.meta {
 		if v == "" {
-			if err := db.writers[Postlist].Delete(MetadataKey(k)); err != nil {
+			if err := postlist.Delete(MetadataKey(k)); err != nil {
 				return err
 			}
-		} else if err := db.writers[Postlist].Set(MetadataKey(k), []byte(v)); err != nil {
+		} else if err := postlist.Set(MetadataKey(k), []byte(v)); err != nil {
 			return err
 		}
-	}
-
-	// 7. Version statistics, updated exactly like GlassVersion: bounds only
-	// tighten/loosen monotonically and are reset only when the last
-	// document goes (GlassVersion::add_document/delete_document/check_wdf).
-	v := db.version
-	// GlassVersion updates: a deletion is delete_document(oldlen); a
-	// replacement is delete_document(oldlen) followed by add_document(newlen);
-	// an addition is add_document(newlen).  Bounds are monotone and reset
-	// only when the total length drops to zero.
-	deleteDoc := func(oldLen uint64) {
-		v.DocCount--
-		v.TotalLen -= oldLen
-		if v.TotalLen == 0 {
-			v.DocLenLB, v.DocLenUB, v.WdfUB = 0, 0, 0
-		}
-	}
-	// Deletion -> delete_document(oldlen); replacement -> delete then add;
-	// addition -> add.  Derived from the staged before/after state so any
-	// sequence of operations in one commit matches libxapian applying them
-	// one at a time.
-	for did := range deletedOldLen {
-		if _, readded := db.docs[did]; !readded {
-			deleteDoc(deletedOldLen[did])
-		}
-	}
-	for idx, did := range ids {
-		sd := db.docs[did]
-		// Deletion first, as replace_document does.
-		if old, ok := replacedOldLen[did]; ok {
-			deleteDoc(old)
-		} else if old, ok := deletedOldLen[did]; ok {
-			deleteDoc(old)
-		}
-		v.addDoc(sd.rec.DocLen)
-		// check_wdf applies to the wdf of every (merged) term of every
-		// added/replaced document, as add_document_ sees it.
-		v.checkWdf(maxWdfByID[idx])
 	}
 	db.Cancel()
 	return db.writeRevision()
 }
+
+// setTermlist is GlassTermListTable::set_termlist.
+func (db *DB) setTermlist(did uint32, entries []TermListEntry, doclen uint32) error {
+	if len(entries) == 0 {
+		// doclen is sum(wdf) so is zero with no terms.
+		return db.writers[Termlist].Set(TermlistKey(did), nil)
+	}
+	return db.writers[Termlist].Set(TermlistKey(did), EncodeTermList(doclen, entries))
+}
+
+// tlBuf is the commit's reusable termlist scratch.
+var tlBuf []TermListEntry
+
+// valueTrace, when set, receives every value stream chunk written (a
+// debugging aid kept for the tests).
+var valueTrace func(string)
 
 // rollback discards every uncommitted modification (GlassWritableDatabase's
 // modifications_failed): the B-trees are reopened at the last committed
@@ -474,320 +459,6 @@ func (w *Writer) tagAtCursorInto(buf []byte) (tag []byte, newBuf []byte, err err
 		return out, buf, nil
 	}
 	return buf[start:], buf, nil
-}
-
-// valueChunkKeyDid returns the docid a value chunk key starts at, or 0
-// when key is not a chunk key of slot.
-func valueChunkKeyDid(key []byte, slot uint32) (uint32, bool) {
-	if len(key) < 3 || key[0] != 0 || key[1] != 0xd8 {
-		return 0, false
-	}
-	r := NewReader(key)
-	r.Skip(2)
-	if r.Uint() != uint64(slot) || r.Err() != nil {
-		return 0, false
-	}
-	if r.Pos() >= r.Len() {
-		// The slot key itself (00 d8 <slot>), used for the statistics.
-		return 0, false
-	}
-	return uint32(r.UintPreservingSort()), true
-}
-
-// valueChunkThreshold is GlassValueManager's CHUNK_SIZE_THRESHOLD.
-const valueChunkThreshold = 2000
-
-// valueUpdater merges a slot's staged value changes into its stream the way
-// GlassValueManager::ValueUpdater does (glass_values.cc): the existing
-// chunks are walked in order; chunks that contain no changed document are
-// left untouched on disk, and chunks that do are re-emitted (and split at
-// 2000 bytes) from the first changed document onward up to the next
-// untouched chunk.  changes maps docid -> value ("" deletes the value) and
-// is applied in ascending docid order.
-type valueUpdater struct {
-	w    *Writer
-	slot uint32
-	tag  []byte // chunk being accumulated
-	ctag []byte // bytes of the current on-disk chunk (view or owned copy)
-	// reader state over ctag
-	r              *Reader
-	rFirst         uint32
-	rPrev          uint32
-	rAtEnd         bool
-	curValue       string
-	prevDid        uint32
-	firstDid       uint32 // docid of the chunk being replaced (0 = none yet)
-	newFirstDid    uint32
-	lastAllowedDid uint32
-}
-
-func (u *valueUpdater) readerNext() {
-	if u.rAtEnd {
-		return
-	}
-	if u.r == nil || u.r.Pos() >= u.r.Len() {
-		u.rAtEnd = true
-		return
-	}
-	before := u.r.Pos()
-	delta := u.r.Uint()
-	u.rPrev += uint32(delta) + 1
-	u.curValue = u.r.Str()
-	// The reader must consume at least one byte per step; a tag that does
-	// not decode cleanly ends the stream rather than looping forever.
-	if u.r.Err() != nil || u.r.Pos() <= before {
-		u.rAtEnd = true
-	}
-}
-
-// curDid/curValue is the reader's current entry.
-func (u *valueUpdater) startReader(did uint32) {
-	u.rFirst = did
-	u.rPrev = did
-	u.rAtEnd = false
-	u.r = NewReader(u.ctag)
-	u.curValue = u.r.Str()
-	if u.r.Err() != nil || u.r.Pos() == 0 {
-		u.rAtEnd = true
-	}
-}
-
-func (u *valueUpdater) appendToStream(did uint32, value string) {
-	if len(u.tag) == 0 {
-		u.newFirstDid = did
-	} else {
-		u.tag = AppendUint(u.tag, uint64(did-u.prevDid-1))
-	}
-	u.prevDid = did
-	u.tag = AppendString(u.tag, value)
-	if len(u.tag) >= valueChunkThreshold {
-		u.writeTag()
-	}
-}
-
-// valueTrace, when set (tests only), receives a line per chunk rewrite.
-var valueTrace func(string)
-
-func (u *valueUpdater) writeTag() {
-	// If the first docid has changed, delete the old entry.
-	if u.firstDid != 0 && u.newFirstDid != u.firstDid {
-		if valueTrace != nil {
-			valueTrace(fmt.Sprintf("slot %d: DELETE chunk first=%d", u.slot, u.firstDid))
-		}
-		_ = u.w.Delete(ValueChunkKey(u.slot, u.firstDid))
-	}
-	if len(u.tag) != 0 {
-		if valueTrace != nil {
-			valueTrace(fmt.Sprintf("slot %d: SET chunk first=%d len=%d", u.slot, u.newFirstDid, len(u.tag)))
-		}
-		_ = u.w.Set(ValueChunkKey(u.slot, u.newFirstDid), u.tag)
-	}
-	u.firstDid = 0
-	u.tag = u.tag[:0]
-}
-
-// findChunk positions the reader on the chunk that would contain did.
-func (u *valueUpdater) findChunk(did uint32) error {
-	u.lastAllowedDid = math.MaxUint32
-	u.newFirstDid = 0
-	// GlassCursor::find_entry leaves the cursor on the last entry <= the
-	// search key when there is no exact match, i.e. on the chunk that
-	// contains did when did is inside an existing chunk, or on whatever
-	// precedes the slot's first chunk otherwise.
-	_, err := u.w.FindGE(ValueChunkKey(u.slot, did))
-	if err != nil {
-		return err
-	}
-	// ValueUpdater::update takes the first docid from the entry the cursor
-	// stopped on, whatever it is: when did precedes the slot's first chunk
-	// that entry is not a chunk of this slot, docid_from_key yields 0 and
-	// no chunk is read (the new value starts a chunk of its own).
-	first, ok := valueChunkKeyDid(u.w.Key(), u.slot)
-	if ok {
-		u.firstDid = first
-		// Read the chunk tag without copying: a committed block is
-		// immutable, so a view into it stays valid until the next chunk is
-		// read, and a compressed tag comes back freshly allocated.  This is
-		// the hottest tag read in the commit path.
-		tag, _, err := u.w.tagAtCursorInto(nil)
-		if err != nil {
-			return err
-		}
-		u.ctag = tag
-		u.startReader(first)
-	} else {
-		u.firstDid = 0
-		u.rAtEnd = true
-	}
-	// The next entry (if a chunk of this slot) bounds the region the current
-	// reader may copy: ValueUpdater::update does this whether or not the
-	// cursor stopped on a chunk, so an update for a docid below the slot's
-	// first chunk still re-finds that chunk once did passes it.
-	nk, err := u.w.Next()
-	if err != nil {
-		return err
-	}
-	if nf, ok := valueChunkKeyDid(nk, u.slot); ok && nf > did {
-		u.lastAllowedDid = nf - 1
-	}
-	if valueTrace != nil {
-		valueTrace(fmt.Sprintf("slot %d: findChunk(did=%d) -> first=%d lastAllowed=%d", u.slot, did, first, u.lastAllowedDid))
-	}
-	return nil
-}
-
-func (u *valueUpdater) update(did uint32, value string) error {
-	if u.lastAllowedDid != 0 && did > u.lastAllowedDid {
-		for !u.rAtEnd {
-			u.appendToStream(u.rPrev, u.curValue)
-			u.readerNext()
-		}
-		u.writeTag()
-		u.lastAllowedDid = 0
-	}
-	if u.lastAllowedDid == 0 {
-		if err := u.findChunk(did); err != nil {
-			return err
-		}
-	}
-	for !u.rAtEnd && u.rPrev < did {
-		u.appendToStream(u.rPrev, u.curValue)
-		u.readerNext()
-	}
-	if !u.rAtEnd && u.rPrev == did {
-		u.readerNext()
-	}
-	if value != "" {
-		u.appendToStream(did, value)
-	}
-	return nil
-}
-
-func (u *valueUpdater) finish() error {
-	for !u.rAtEnd {
-		u.appendToStream(u.rPrev, u.curValue)
-		u.readerNext()
-	}
-	u.writeTag()
-	return nil
-}
-
-// rebuildValueStream merges slot's staged value changes into its stream
-// (GlassValueManager::merge_changes) and updates the slot's statistics.
-// touched holds the docids whose value in this slot may have changed, with
-// their new value ("" when the document no longer has a value in the slot).
-func (db *DB) rebuildValueStream(slot uint32, changes map[uint32]string, removed map[uint32]bool) error {
-	w := db.writers[Postlist]
-	u := &valueUpdater{w: w, slot: slot, rAtEnd: true}
-	dids := make([]uint32, 0, len(changes))
-	for did := range changes {
-		dids = append(dids, did)
-	}
-	sort.Slice(dids, func(i, j int) bool { return dids[i] < dids[j] })
-	if valueTrace != nil {
-		valueTrace(fmt.Sprintf("slot %d: rebuild over %d changed docs %v", slot, len(dids), dids))
-	}
-	for _, did := range dids {
-		if err := u.update(did, changes[did]); err != nil {
-			return err
-		}
-	}
-	if err := u.finish(); err != nil {
-		return err
-	}
-	// Statistics evolve like GlassValueManager's (add_value/remove_value):
-	// the stored bounds only widen as values are added (the first value of a
-	// slot that was empty sets both), removals never tighten them, and the
-	// frequency follows the stream.  The frequency is maintained
-	// incrementally from the changes rather than by walking the stream.
-	freq := uint32(0)
-	var lower, upper string
-	if tag, found, _ := w.Get(ValueStatsKey(slot)); found {
-		if vs, err := DecodeValueStats(tag); err == nil {
-			freq, lower, upper = vs.Freq, vs.LowerBound, vs.UpperBound
-		}
-	}
-	for _, did := range dids {
-		v := changes[did]
-		hadValue := removed != nil && removed[did]
-		if v == "" {
-			// Only a document that had a value in this slot before loses
-			// one (remove_value); a document that never had one is a no-op.
-			if hadValue && freq > 0 {
-				freq--
-			}
-			continue
-		}
-		// A replaced document's value is removed and re-added: the bounds
-		// still widen for the new value, the frequency does not change.
-		if !hadValue {
-			if freq == 0 {
-				lower, upper = v, v
-			} else {
-				if v < lower {
-					lower = v
-				}
-				if v > upper {
-					upper = v
-				}
-			}
-			freq++
-		} else {
-			if v < lower {
-				lower = v
-			}
-			if v > upper {
-				upper = v
-			}
-		}
-	}
-	if freq == 0 {
-		return w.Delete(ValueStatsKey(slot))
-	}
-	return w.Set(ValueStatsKey(slot), EncodeValueStats(ValueStats{Freq: freq, LowerBound: lower, UpperBound: upper}))
-}
-
-// walkValueStream calls fn for every (docid, value) in slot's stream, in
-// docid order, reading through the write view.
-func (db *DB) walkValueStream(slot uint32, fn func(uint32, string)) error {
-	w := db.writers[Postlist]
-	exact, err := w.FindGE(ValueChunkKey(slot, 0))
-	if err != nil {
-		return err
-	}
-	if !exact {
-		if _, err := w.Next(); err != nil {
-			return err
-		}
-	}
-	for {
-		key := w.Key()
-		if key == nil {
-			return nil
-		}
-		first, ok := valueChunkKeyDid(key, slot)
-		if !ok {
-			return nil
-		}
-		tag, err := w.Tag()
-		if err != nil {
-			return err
-		}
-		vc, err := DecodeValueChunk(tag, first)
-		if err != nil {
-			return err
-		}
-		for _, e := range vc.Entries {
-			fn(e.DocID, e.Value)
-		}
-		next, err := w.Next()
-		if err != nil {
-			return err
-		}
-		if next == nil {
-			return nil
-		}
-	}
 }
 
 // applySpellings updates the spelling dictionary: the 'W' word-frequency
@@ -975,7 +646,7 @@ func (db *DB) writeInitialVersion() error {
 		return err
 	}
 	if f, err := os.Open(tmp); err == nil {
-		f.Sync()
+		ioSync(f)
 		f.Close()
 	}
 	if err := os.Rename(tmp, filepath.Join(db.dir, "iamglass")); err != nil {
@@ -1014,7 +685,7 @@ func (db *DB) writeRevision() error {
 		if w.f == nil {
 			continue // empty table, no file yet
 		}
-		if err := w.f.Sync(); err != nil {
+		if err := ioSync(w.f); err != nil {
 			return err
 		}
 	}
@@ -1034,7 +705,7 @@ func (db *DB) writeRevision() error {
 		return err
 	}
 	if f, err := os.Open(tmp); err == nil {
-		f.Sync()
+		ioSync(f)
 		f.Close()
 	}
 	if err := os.Rename(tmp, filepath.Join(db.dir, "iamglass")); err != nil {

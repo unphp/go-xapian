@@ -19,8 +19,14 @@ func buildLevel3Table(t *testing.T, blockSize int, docs int) (*DB, *Writer) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	// Long and short terms so the position keys span a wide range of sizes.
-	vocab := []string{strings.Repeat("\x00", 100), strings.Repeat("L", 245), "a\x00b", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
+	// Terms of many different lengths above 120 bytes: position keys then
+	// fill a 2048-byte leaf in single digits, so a few thousand documents
+	// make a three-level tree (the position lists are flushed in (term,
+	// docid) order, the natural order of the inverter's std::map).
+	vocab := make([]string, 0, 64)
+	for i := 0; i < 64; i++ {
+		vocab = append(vocab, strings.Repeat("L", 120+i)+fmt.Sprint(i))
+	}
 	for i := 0; i < docs; i++ {
 		term := vocab[i%len(vocab)]
 		db.AddDocument(docRecord{Data: "d"}, []termPosting{{Term: term, Wdf: 1, Pos: []uint32{1}}})
@@ -72,7 +78,7 @@ func TestWriterLevel3RandomUpdates(t *testing.T) {
 		blockSize int
 		docs      int
 		sets      int
-	}{{2048, 3000, 300}, {8192, 60000, 200}} {
+	}{{2048, 30000, 300}, {8192, 250000, 200}} {
 		_, w := buildLevel3Table(t, bs.blockSize, bs.docs)
 		before := scanKeys(t, w)
 		rnd := rand.New(rand.NewSource(7))
