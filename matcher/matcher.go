@@ -888,6 +888,8 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 			break
 		}
 	}
+	// ~ValueStreamDocument: the value streams give their block buffers back.
+	vsdoc.Release()
 	pltree.DeletePostlists()
 	return proto.finalise(mdecider != nil, locals, estimates, maxItems), nil
 }

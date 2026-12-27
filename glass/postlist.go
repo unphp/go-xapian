@@ -156,7 +156,7 @@ type PostList struct {
 
 // newPostList is GlassPostList::GlassPostList(this_db, term, keep_reference)
 // followed by init().  The cursor is created on the postlist table.
-func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostList {
+func newPostList(postlist, positions *Table, term string, cursor *Cursor, owned bool) *PostList {
 	var pl *PostList
 	select {
 	case pl = <-postListPool:
@@ -170,7 +170,7 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostL
 	pl.term = term
 	pl.allDocs = term == ""
 	pl.cursor = cursor
-	if postlist.matchPls != nil {
+	if owned && postlist.matchPls != nil {
 		// Owned by the match in progress (see BeginMatch).
 		postlist.matchPls = append(postlist.matchPls, pl)
 		pl.owned = true
@@ -183,7 +183,14 @@ func newPostList(postlist, positions *Table, term string, cursor *Cursor) *PostL
 // for a term that exists; a missing term yields a list that is at_end with
 // termfreq 0, exactly as GlassPostList::init does).
 func OpenPostList(postlist, positions *Table, term string) *PostList {
-	return newPostList(postlist, positions, term, postlist.Cursor())
+	return newPostList(postlist, positions, term, postlist.Cursor(), true)
+}
+
+// OpenPostListPersistent opens a posting list that outlives the match in
+// progress (the database's doclength list, GlassDatabase::doclen_pls): it is
+// not owned by the match tree, so EndMatch neither releases nor recycles it.
+func OpenPostListPersistent(postlist, positions *Table, term string) *PostList {
+	return newPostList(postlist, positions, term, postlist.Cursor(), false)
 }
 
 // init positions the list on the first entry of the first chunk
@@ -767,7 +774,7 @@ func (pl *PostList) OpenNearbyPostList(term string) (nearby *PostList, ok bool) 
 	}
 	// cursor->clone(): a new cursor on the current key sharing the path
 	// blocks.
-	nearby = newPostList(pl.postlist, pl.positions, term, pl.cursor.Clone())
+	nearby = newPostList(pl.postlist, pl.positions, term, pl.cursor.Clone(), true)
 	if nearby.GetTermfreq() == 0 {
 		return nil, true
 	}

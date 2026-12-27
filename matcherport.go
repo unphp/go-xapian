@@ -88,7 +88,7 @@ func (s *glassShard) GetDoclength(did uint32) uint32 {
 	s.lock()
 	defer s.unlock()
 	if s.doclenPl == nil {
-		s.doclenPl = glass.OpenPostList(s.postlist, s.position, "")
+		s.doclenPl = glass.OpenPostListPersistent(s.postlist, s.position, "")
 	}
 	l, ok := glass.GetDoclength(s.doclenPl, did)
 	if !ok {
@@ -174,6 +174,16 @@ func (s *glassShard) OpenAllTerms(prefix string) matcher.TermListIter {
 	return &glassTerms{list: glass.NewAllTermsList(s.postlist, prefix), lock: s.lock, unlock: s.unlock}
 }
 
+// Release is ~GlassAllTermsList (the cursor's block buffer returns to the
+// pool).
+func (g *glassTerms) Release() {
+	if r, ok := g.list.(interface{ Release() }); ok {
+		g.lock()
+		defer g.unlock()
+		r.Release()
+	}
+}
+
 // OpenValueList is GlassDatabase::open_value_list(slot).
 func (s *glassShard) OpenValueList(slot uint32) matcher.ValueListIter {
 	return &glassValues{list: glass.NewValueList(s.postlist, slot), lock: s.lock, unlock: s.unlock}
@@ -250,6 +260,13 @@ func (g *glassTerms) CurrentTerm() string { return g.list.CurrentTerm() }
 type glassValues struct {
 	list         *glass.ValueList
 	lock, unlock func()
+}
+
+// Release is ~GlassValueList (the cursor's block buffer returns to the pool).
+func (v *glassValues) Release() {
+	v.lock()
+	defer v.unlock()
+	v.list.Release()
 }
 
 func (g *glassValues) Next() error {

@@ -514,3 +514,12 @@ func (vl *ValueList) Check(did uint32) (bool, error) {
 	}
 	return true, nil
 }
+
+// Release is ~GlassValueList: the cursor's block buffer goes back to the
+// pool; the list is at end afterwards.
+func (vl *ValueList) Release() {
+	if vl.cursor != nil {
+		vl.cursor.release()
+		vl.cursor = nil
+	}
+}

@@ -147,3 +147,12 @@ func (l *AllTermsList) SkipTo(term string) (bool, error) {
 	}
 	return false, nil
 }
+
+// Release is ~GlassAllTermsList: the cursor's block buffer goes back to the
+// pool; the list is at end afterwards.
+func (l *AllTermsList) Release() {
+	if l.cursor != nil {
+		l.cursor.release()
+		l.cursor = nil
+	}
+}

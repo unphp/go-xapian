@@ -228,6 +228,17 @@ func NewValueStreamDocument(db ValueListSource) *ValueStreamDocument {
 // value streams.
 func (d *ValueStreamDocument) NewShard() { d.valuelists = map[uint32]ValueListIter{} }
 
+// Release is ~ValueStreamDocument: every value stream's cursor gives its
+// block buffer back (~GlassValueList).
+func (d *ValueStreamDocument) Release() {
+	for _, vl := range d.valuelists {
+		if r, ok := vl.(interface{ Release() }); ok {
+			r.Release()
+		}
+	}
+	d.valuelists = map[uint32]ValueListIter{}
+}
+
 // SetDocument is ValueStreamDocument::set_document.
 func (d *ValueStreamDocument) SetDocument(did uint32) { d.did = did }
 

@@ -112,6 +112,14 @@ type TermListIter interface {
 	CurrentTerm() string
 }
 
+// releaseTerms is ~GlassAllTermsList: the term list's cursor gives its block
+// buffer back to the pool once the expansion is done.
+func releaseTerms(t TermListIter) {
+	if r, ok := t.(interface{ Release() }); ok {
+		r.Release()
+	}
+}
+
 // DocTermListIter is the term list of one document, used for RSet statistics.
 type DocTermListIter interface {
 	Next() (bool, error)
@@ -536,6 +544,7 @@ func (c *Context) shrink(newSize int) {
 // expandWildcard is Context::expand_wildcard.
 func (c *Context) expandWildcard(q *Query, factor float64, termfreqs *TermFreqs) error {
 	t := c.qopt.db.OpenAllTerms(q.Pattern[:fixedPrefixLen(q)])
+	defer releaseTerms(t)
 	skipUcase := fixedPrefixLen(q) == 0
 	maxType := q.MaxType
 	expansionsLeft := q.MaxExpansion
@@ -603,6 +612,7 @@ func (c *Context) expandWildcard(q *Query, factor float64, termfreqs *TermFreqs)
 func (c *Context) expandEditDistance(q *Query, factor float64, termfreqs *TermFreqs) error {
 	pfx := q.Pattern[:q.FixedPrefixLen]
 	t := c.qopt.db.OpenAllTerms(pfx)
+	defer releaseTerms(t)
 	skipUcase := pfx == ""
 	maxType := q.MaxType
 	expansionsLeft := q.MaxExpansion
