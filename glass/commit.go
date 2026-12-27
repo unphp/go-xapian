@@ -184,7 +184,13 @@ func (db *DB) commit() error {
 		}
 		docLens[did] = int64(newLen)
 		sd.rec.DocLen = newLen
-		if err := db.writers[Docdata].Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
+		// Like GlassDocDataTable, empty document data is not stored at all
+		// (a replacement with empty data deletes the entry).
+		if sd.rec.Data != "" {
+			if err := db.writers[Docdata].Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
+				return err
+			}
+		} else if err := db.writers[Docdata].Delete(DocDataKey(did)); err != nil {
 			return err
 		}
 		if err := db.writers[Termlist].Set(TermlistKey(did), EncodeTermList(newLen, tl)); err != nil {

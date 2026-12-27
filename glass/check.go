@@ -564,8 +564,11 @@ func (c *checker) checkDocdata(t *Table) {
 		} else if !c.live[did] {
 			c.errorf("docdata: document %d has data but is not live", did)
 		}
-		if _, err := cur.Tag(); err != nil {
+		tag, err := cur.Tag()
+		if err != nil {
 			c.errorf("docdata: document %d: %v", did, err)
+		} else if len(tag) == 0 {
+			c.errorf("docdata: empty document data explicitly stored for document %d", did)
 		}
 		if err := cur.Next(); err != nil {
 			c.errorf("docdata: %v", err)
