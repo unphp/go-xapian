@@ -1,8 +1,8 @@
-# go-xapian-pure —— 纯 Go 实现的 Xapian 兼容检索引擎
+# go-xapian —— 纯 Go 实现的 Xapian 兼容检索引擎
 
 [English](README.md) | **简体中文**
 
-本目录是 [../go-xapian](../go-xapian)（基于 cgo 调用 libxapian C++ 库）的**纯 Go 等价重构**：保留原版全部公开 API，并新增了拼写建议、同义词表、ESet/查询扩展与值槽分面、多库分片和远程后端等 Xapian 能力的 Go 实现。移除全部 cgo / C++ shim / libxapian 依赖，构建产物为单个静态二进制，`CGO_ENABLED=0` 下可交叉编译到任意平台部署。
+本目录是 [../cgo-xapian](../cgo-xapian)（基于 cgo 调用 libxapian C++ 库）的**纯 Go 等价重构**（目录在 2026-12-27 前名为 `go-xapian-pure`）：保留原版全部公开 API，并新增了拼写建议、同义词表、ESet/查询扩展与值槽分面、多库分片和远程后端等 Xapian 能力的 Go 实现。移除全部 cgo / C++ shim / libxapian 依赖，构建产物为单个静态二进制，`CGO_ENABLED=0` 下可交叉编译到任意平台部署。
 
 - **模块路径**：`github.com/unphp/go-xapian`（与 cgo 版相同；调用方只需改 `replace` 指向本目录，import 与代码零改动）
 - **依赖**：仅 Go 标准库，零第三方包、零 C 工具链
@@ -12,7 +12,7 @@
 
 ## 与原版的关系
 
-| | `../go-xapian`（原版，保持不动） | `go-xapian-pure`（本目录） |
+| | `../cgo-xapian`（原版，保持不动） | `go-xapian`（本目录） |
 |---|---|---|
 | 实现 | cgo + `shim.cc` + libxapian.so.45 + libstdc++ | 纯 Go |
 | 构建 | 需 g++、xapian 头/库、rpath、LD_LIBRARY_PATH | `CGO_ENABLED=0 go build ./...` |
@@ -100,7 +100,7 @@ glass 写路径性能（50,000 文档 × 8–28 个词项带值，单进程，`-
 
 原有 `net/rpc` 传输（`ServeRemote`、`OpenRemoteTCP`、`OpenRemoteProg`）保留，供 Go 之间使用。
 
-## 与原版 Xapian（`../go-xapian`）的差距
+## 与原版 Xapian（`../cgo-xapian`）的差距
 
 原版是对 libxapian 2.2.1 的包装，因此拥有该库的全部能力。下面是当前**完整**的差距清单。“已验证”指本仓库通过差分测试与 libxapian 比对过（见“等价性验证证据”）。
 

@@ -1,8 +1,8 @@
-# go-xapian-pure
+# go-xapian (pure Go)
 
 **English** | [简体中文](README.zh-CN.md)
 
-A **pure-Go, cgo-free reimplementation** of the [../go-xapian](../go-xapian) Xapian search-engine binding. The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
+A **pure-Go, cgo-free reimplementation** of the [../cgo-xapian](../cgo-xapian) Xapian search-engine binding (the directory was named `go-xapian-pure` until 2026-12-27). The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
 
 - **Module path:** `github.com/unphp/go-xapian` (same as the cgo version; switch a consumer's `replace` directive to this directory and no import or call site changes)
 - **License:** GPL-2.0-or-later (see [LICENSE](LICENSE)). This module contains no Xapian/libxapian source code; behavioral parity was verified against libxapian's *outputs* only.
@@ -11,7 +11,7 @@ A **pure-Go, cgo-free reimplementation** of the [../go-xapian](../go-xapian) Xap
 
 ## Relationship to the cgo original
 
-| | `../go-xapian` (untouched) | `go-xapian-pure` (this directory) |
+| | `../cgo-xapian` (untouched) | `go-xapian` (this directory) |
 |---|---|---|
 | Implementation | cgo + C++ shim + libxapian.so + libstdc++ | pure Go |
 | Build | g++, Xapian headers/libs, rpath, LD_LIBRARY_PATH | `CGO_ENABLED=0 go build ./...` |
@@ -184,7 +184,7 @@ Verified against a locally built libxapian 2.2.1 in both directions:
 The earlier `net/rpc` transport (`ServeRemote`, `OpenRemoteTCP`,
 `OpenRemoteProg`) is still available for Go-to-Go use.
 
-## Differences from the original Xapian (`../go-xapian`)
+## Differences from the original Xapian (`../cgo-xapian`)
 
 The original wraps libxapian 2.2.1, so it inherits everything that library
 does.  This is the complete, current gap list.  "Verified" means checked by
