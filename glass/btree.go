@@ -62,6 +62,10 @@ type Table struct {
 	// matchPls lists the posting lists opened since BeginMatch (nil when no
 	// match is in progress); EndMatch releases them.
 	matchPls []*PostList
+	// matchCursors lists every cursor created since BeginMatch; EndMatch
+	// gives their block buffers back (~PostListTree deletes the whole tree,
+	// including the lists the optimiser replaced on the way).
+	matchCursors []*Cursor
 	// getCursor is the cursor of get_exact_entry lookups (Get), guarded by
 	// getMu.
 	getMu     sync.Mutex
@@ -362,7 +366,13 @@ type cblock struct {
 }
 
 // Cursor returns a new unpositioned cursor.
-func (t *Table) Cursor() *Cursor { return &Cursor{t: t} }
+func (t *Table) Cursor() *Cursor {
+	c := &Cursor{t: t}
+	if t.matchCursors != nil {
+		t.matchCursors = append(t.matchCursors, c)
+	}
+	return c
+}
 
 // blockFor is GlassTable::block_to_cursor's read side: the block the cursor
 // already holds at path index k is reused when it is the one wanted.
@@ -445,6 +455,9 @@ func (c *Cursor) Clone() *Cursor {
 			b.refs++
 		}
 	}
+	if c.t.matchCursors != nil {
+		c.t.matchCursors = append(c.t.matchCursors, d)
+	}
 	return d
 }
 
@@ -490,11 +503,18 @@ func (c *Cursor) release() {
 		c.deref(k)
 	}
 	c.bufs = nil
+	// The path pointed into those buffers: a cursor that is used again
+	// re-reads its blocks (block_to_cursor with every C[j].n unset).
+	c.stack = nil
+	c.valid = false
 }
 
 // BeginMatch marks the start of a match: every posting list opened on the
 // table until EndMatch belongs to the match's PostList tree.
-func (t *Table) BeginMatch() { t.matchPls = []*PostList{} }
+func (t *Table) BeginMatch() {
+	t.matchPls = []*PostList{}
+	t.matchCursors = []*Cursor{}
+}
 
 // EndMatch is ~PostListTree: releases every posting list opened since
 // BeginMatch, returning their leaf buffers to the pool at once (the C++
@@ -503,7 +523,16 @@ func (t *Table) EndMatch() {
 	for _, pl := range t.matchPls {
 		pl.Release()
 	}
+	for _, pl := range t.matchPls {
+		pl.Release()
+	}
+	// release() is idempotent (bufs becomes nil), so the cursors behind the
+	// released lists are skipped at once here.
+	for _, c := range t.matchCursors {
+		c.release()
+	}
 	t.matchPls = nil
+	t.matchCursors = nil
 }
 
 // Rewind positions before the first entry; use Next to visit entries in key order.
@@ -576,12 +605,6 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	// The cursor's previous path is the search hint of each level (C[j].c),
 	// valid only while the level's block is the same (Cursor::init resets c).
 	prev := c.stack
-	hint := func(k int, n uint32) int {
-		if k < len(prev) && prev[k].n == n {
-			return prev[k].c
-		}
-		return -1
-	}
 	L := c.t.level
 	path := c.path[:0]
 	p, err := c.blockFor(L, c.t.root)
@@ -591,7 +614,7 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	path = append(path, cursorLevel{n: c.t.root, p: p})
 	for j := L; j > 0; j-- {
 		top := &path[len(path)-1]
-		top.c = findInBranch(top.p, key, hint(j, top.n))
+		top.c = findInBranch(top.p, key, searchHint(prev, j, top.n))
 		child := branchItemAt(top.p, top.c).block
 		// stack[j-1] is the native C[j-1] (stack[0] the leaf).
 		cp, err := c.blockFor(j-1, child)
@@ -606,7 +629,7 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 	c.path = path
 	leaf := &path[len(path)-1]
 	instrLeaf := InstrTime(InstrFindInLeaf)
-	idx, exact := findInLeaf(leaf.p, key, hint(0, leaf.n))
+	idx, exact := findInLeaf(leaf.p, key, searchHint(prev, 0, leaf.n))
 	instrLeaf()
 	leaf.c = idx
 	if truncated {
@@ -638,7 +661,17 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 // component 1), and whether that item is an exact match.  Like libxapian's
 // find_in_leaf it returns dirStart-2 when the key precedes every item in the
 // block: a truncated branch separator can route the search to a leaf whose
-// first key is larger than the search key, and the real predecessor then// findInLeaf is GlassTable::find_in_leaf(p, item, c, exact): the directory
+// first key is larger than the search key, and the real predecessor then// searchHint is the cursor's previous position at path index k when the
+// block there is still n (else -1): the lower bound of the search in a
+// cursor reading forward.
+func searchHint(prev []cursorLevel, k int, n uint32) int {
+	if k < len(prev) && prev[k].n == n {
+		return prev[k].c
+	}
+	return -1
+}
+
+// findInLeaf is GlassTable::find_in_leaf(p, item, c, exact): the directory
 // entry of the last key <= key; exact reports key itself.  c is the cursor's
 // previous position (-1 for none): a cursor reading forward looks for a key
 // at or after the one it sits on, so the previous position and the next are

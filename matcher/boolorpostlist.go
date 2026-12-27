@@ -10,7 +10,6 @@
 package matcher
 
 import (
-	"container/heap"
 	"strings"
 )
 
@@ -20,32 +19,16 @@ type postListAndDocID struct {
 	did uint32
 }
 
-// didHeap is the plist array as a min-heap ordered by did
-// (std::greater<PostListAndDocID>).
-type didHeap []postListAndDocID
-
-func (h didHeap) Len() int            { return len(h) }
-func (h didHeap) Less(i, j int) bool  { return h[i].did < h[j].did }
-func (h didHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *didHeap) Push(x interface{}) { *h = append(*h, x.(postListAndDocID)) }
-func (h *didHeap) Pop() interface{} {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	*h = old[:n-1]
-	return x
-}
-
 // BoolOrPostList is class BoolOrPostList.
 type BoolOrPostList struct {
 	did      uint32
-	plist    didHeap
+	plist    []postListAndDocID
 	termfreq uint32
 }
 
 // NewBoolOrPostList is BoolOrPostList(pl_begin, pl_end, db_size).
 func NewBoolOrPostList(plist []PostList, dbSize uint32) *BoolOrPostList {
-	b := &BoolOrPostList{plist: make(didHeap, len(plist))}
+	b := &BoolOrPostList{plist: make([]postListAndDocID, len(plist))}
 	scale := 1.0 / float64(dbSize)
 	pEst := float64(plist[0].GetTermfreq()) * scale
 	for i := 1; i < len(plist); i++ {
@@ -56,7 +39,7 @@ func NewBoolOrPostList(plist []PostList, dbSize uint32) *BoolOrPostList {
 	for i, pl := range plist {
 		b.plist[i] = postListAndDocID{pl: pl}
 	}
-	heap.Init(&b.plist)
+	heapMakeDid(b.plist)
 	return b
 }
 
@@ -123,11 +106,14 @@ func (b *BoolOrPostList) Next(wMin float64) (PostList, error) {
 				b.plist = b.plist[:0]
 				return last, nil
 			}
-			heap.Pop(&b.plist)
+			// Heap::pop moves the finished list to the end; it is dropped
+			// below (delete plist[--n_kids].pl).
+			heapPopDid(b.plist)
+			b.plist = b.plist[:len(b.plist)-1]
 			continue
 		}
 		b.plist[0].did = b.plist[0].pl.GetDocID()
-		heap.Fix(&b.plist, 0)
+		heapReplaceDid(b.plist)
 	}
 	if len(b.plist) == 1 {
 		last := b.plist[0].pl
@@ -179,7 +165,7 @@ func (b *BoolOrPostList) SkipTo(didMin uint32, wMin float64) (PostList, error) {
 		b.plist = b.plist[:0]
 		return last, nil
 	}
-	heap.Init(&b.plist)
+	heapMakeDid(b.plist)
 	return nil, nil
 }
 
