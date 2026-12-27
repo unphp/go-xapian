@@ -153,8 +153,11 @@ func (s *glassShard) OpenLeafPostList(term string, needReadPos bool) *matcher.Le
 		if doccount == 0 {
 			return nil
 		}
-		// GlassAllDocsPostList(db, doccount).  (ContiguousAllDocsPostList,
-		// used when every docid is in use, is not ported yet.)
+		if s.gs.version.LastDocID == doccount {
+			// ContiguousAllDocsPostList(doccount)
+			return matcher.NewLeafPostListContiguous(glass.NewContiguousAllDocsPostList(doccount))
+		}
+		// GlassAllDocsPostList(db, doccount)
 		pl := glass.OpenPostList(s.postlist, s.position, "")
 		pl.SetAllDocs(doccount)
 		return matcher.NewLeafPostList(pl, "")
@@ -340,17 +343,34 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 	if !portedMatcher || e.topKPruning {
 		return nil, false, nil
 	}
-	l, ok := e.db.st.(*lockedGlassStorage)
-	if !ok {
+	var shards []matcher.ShardDB
+	var shardBase []uint32
+	switch st := e.db.st.(type) {
+	case *lockedGlassStorage:
+		shards = []matcher.ShardDB{newGlassShard(st)}
+		shardBase = []uint32{1}
+	case *multiStorage:
+		// A multi-database: every shard must be a local glass database.
+		for i, sh := range st.shards {
+			l, ok := sh.(*lockedGlassStorage)
+			if !ok {
+				return nil, false, nil
+			}
+			shards = append(shards, newGlassShard(l))
+			shardBase = append(shardBase, st.bases[i]+1)
+		}
+	default:
 		return nil, false, nil
 	}
 	// Enquire::Internal::get_mset: an empty query yields an empty MSet.
 	if e.query == nil {
 		return &MSet{db: e.db}, true, nil
 	}
-	shard := newGlassShard(l)
-	q := toMatcherQuery(e.query)
-	q.Prepare()
+	queries := make([]*matcher.Query, len(shards))
+	for i := range queries {
+		queries[i] = toMatcherQuery(e.query)
+		queries[i].Prepare()
+	}
 	qlen := uint32(queryLength(e.query))
 	// Xapian::BM25Weight(k1, k2 = 0, k3 = 1, b, min_normlen); a zero Enquire
 	// field means the default.
@@ -368,7 +388,10 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 
 	// first = min(first, docs); maxitems = min(maxitems, docs - first);
 	// checkatleast = min(checkatleast, docs); checkatleast = max(checkatleast, first + maxitems).
-	docs := shard.DocCount()
+	var docs uint32
+	for _, sh := range shards {
+		docs += sh.DocCount()
+	}
 	f, m := uint64(first), uint64(maxItems)
 	if f > uint64(docs) {
 		f = uint64(docs)
@@ -414,7 +437,7 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, b
 		})
 	}
 	res, err := matcher.GetLocalMSet(uint32(first), uint32(maxItems), wt,
-		[]matcher.ShardDB{shard}, []uint32{1}, []*matcher.Query{q}, qlen, nil,
+		shards, shardBase, queries, qlen, nil,
 		uint32(checkAtLeast), collapseKey, collapseMax, e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, spies)
 	if err != nil {
 		return nil, true, err

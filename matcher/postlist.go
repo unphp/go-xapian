@@ -83,9 +83,17 @@ var ErrDocNotFound = errors.New("xapian: DocNotFoundError")
 // LeafPostList is backends/leafpostlist.h over a glass posting list
 // (GlassPostList): it carries the term's weighting scheme.
 type LeafPostList struct {
+	// pl is a GlassPostList; cg a ContiguousAllDocsPostList (used instead
+	// of pl when every docid is in use).
 	pl     *glass.PostList
+	cg     *glass.ContiguousAllDocsPostList
 	weight Weight
 	term   string
+}
+
+// NewLeafPostListContiguous wraps a ContiguousAllDocsPostList.
+func NewLeafPostListContiguous(cg *glass.ContiguousAllDocsPostList) *LeafPostList {
+	return &LeafPostList{cg: cg}
 }
 
 // NewLeafPostList wraps an opened glass posting list.
@@ -106,16 +114,34 @@ func (l *LeafPostList) SetTerm(term string) { l.term = term }
 func (l *LeafPostList) Weight() Weight { return l.weight }
 
 // GetTermfreq is PostList::get_termfreq.
-func (l *LeafPostList) GetTermfreq() uint32 { return l.pl.GetTermfreq() }
+func (l *LeafPostList) GetTermfreq() uint32 {
+	if l.cg != nil {
+		return l.cg.GetTermfreq()
+	}
+	return l.pl.GetTermfreq()
+}
 
 // GetCollfreq is LeafPostList::get_collfreq.
-func (l *LeafPostList) GetCollfreq() uint32 { return l.pl.GetCollfreq() }
+func (l *LeafPostList) GetCollfreq() uint32 {
+	if l.cg != nil {
+		return 0
+	}
+	return l.pl.GetCollfreq()
+}
 
 // GetDocID is GlassPostList::get_docid.
-func (l *LeafPostList) GetDocID() uint32 { return l.pl.GetDocID() }
+func (l *LeafPostList) GetDocID() uint32 {
+	if l.cg != nil {
+		return l.cg.GetDocID()
+	}
+	return l.pl.GetDocID()
+}
 
 // GetWDF is GlassPostList::get_wdf (1 for an all-documents list).
 func (l *LeafPostList) GetWDF() uint32 {
+	if l.cg != nil {
+		return l.cg.GetWDF()
+	}
 	if l.pl.AllDocs() {
 		return 1
 	}
@@ -123,7 +149,12 @@ func (l *LeafPostList) GetWDF() uint32 {
 }
 
 // GetWDFUpperBound is GlassPostList::get_wdf_upper_bound.
-func (l *LeafPostList) GetWDFUpperBound() uint32 { return l.pl.GetWDFUpperBound() }
+func (l *LeafPostList) GetWDFUpperBound() uint32 {
+	if l.cg != nil {
+		return l.cg.GetWDFUpperBound()
+	}
+	return l.pl.GetWDFUpperBound()
+}
 
 // GetWeight is LeafPostList::get_weight.
 func (l *LeafPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 {
@@ -134,7 +165,12 @@ func (l *LeafPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 
 }
 
 // AtEnd is GlassPostList::at_end.
-func (l *LeafPostList) AtEnd() bool { return l.pl.AtEnd() }
+func (l *LeafPostList) AtEnd() bool {
+	if l.cg != nil {
+		return l.cg.AtEnd()
+	}
+	return l.pl.AtEnd()
+}
 
 // RecalcMaxWeight is LeafPostList::recalc_maxweight.
 func (l *LeafPostList) RecalcMaxWeight() float64 {
@@ -163,33 +199,58 @@ func (l *LeafPostList) GatherPositionLists(orpos *OrPositionList) error {
 
 // ReadPositionList is GlassPostList::read_position_list.
 func (l *LeafPostList) ReadPositionList() (PositionList, error) {
+	if l.cg != nil {
+		return nil, glass.ErrAllDocsPositions
+	}
 	return l.pl.ReadPositionList()
 }
 
 // OpenPositionList is GlassPostList::open_position_list.
 func (l *LeafPostList) OpenPositionList() (PositionList, error) {
+	if l.cg != nil {
+		return nil, glass.ErrAllDocsPositions
+	}
 	return l.pl.OpenPositionList()
 }
 
 // Next is GlassPostList::next.
 func (l *LeafPostList) Next(wMin float64) (PostList, error) {
+	if l.cg != nil {
+		return nil, l.cg.Next(wMin)
+	}
 	return nil, l.pl.Next(wMin)
 }
 
 // SkipTo is GlassPostList::skip_to.
 func (l *LeafPostList) SkipTo(did uint32, wMin float64) (PostList, error) {
+	if l.cg != nil {
+		return nil, l.cg.SkipTo(did, wMin)
+	}
 	return nil, l.pl.SkipTo(did, wMin)
 }
 
 // GetDocIDRange is GlassPostList::get_docid_range.
-func (l *LeafPostList) GetDocIDRange() (uint32, uint32) { return l.pl.GetDocIDRange() }
+func (l *LeafPostList) GetDocIDRange() (uint32, uint32) {
+	if l.cg != nil {
+		return 1, l.cg.GetTermfreq()
+	}
+	return l.pl.GetDocIDRange()
+}
 
 // Description is GlassPostList::get_description.
-func (l *LeafPostList) Description() string { return l.pl.Description() }
+func (l *LeafPostList) Description() string {
+	if l.cg != nil {
+		return l.cg.Description()
+	}
+	return l.pl.Description()
+}
 
 // OpenNearbyPostlist is GlassPostList::open_nearby_postlist; ok is false
 // when the term is the doclen list, nearby nil when the term is absent.
 func (l *LeafPostList) OpenNearbyPostlist(term string) (*LeafPostList, bool) {
+	if l.cg != nil {
+		return nil, false
+	}
 	nearby, ok := l.pl.OpenNearbyPostList(term)
 	if !ok {
 		return nil, false
