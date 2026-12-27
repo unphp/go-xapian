@@ -1,5 +1,7 @@
 // Copyright (C) 2026 unphp and the go-xapian contributors.
 //
+// Original implementation of this package's own on-disk format; it is not a
+// port of any libxapian backend.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian

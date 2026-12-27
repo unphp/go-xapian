@@ -1,8 +1,10 @@
-// Copyright (C) The Xapian developers (original C++ code).
-// Copyright (C) 2026 unphp (Go port).
+// Copyright (C) 2026 unphp and the go-xapian contributors.
 //
-// Ported from xapian-core 2.2.1: api/enquire.cc, matcher/, weight/weightinternal.cc, bm25weight.cc, expand/expandweight.cc.
-// BM25 evaluator and matcher
+// API and behaviour follow libxapian 2.2.1 (api/enquire.cc, matcher/,
+// weight/weightinternal.cc, bm25weight.cc); the BM25 formulas are ported from
+// weight/bm25weight.cc and weight/weightinternal.cc.  The evaluator below is
+// an original set-based implementation and is NOT a port of the matcher/
+// PostList tree; see docs/PLAN-2026-12-T12.md for the port.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian
