@@ -36,6 +36,8 @@ type PostListTree interface {
 	ForceRecalc()
 	// GetDocStats is PostListTree::get_doc_stats.
 	GetDocStats(did uint32) (doclen, uniqueTerms, wdfDocMax uint32)
+	// GetDoclength is PostListTree::get_doclength.
+	GetDoclength(did uint32) uint32
 }
 
 // PostList is Xapian::Internal::PostList (backends/postlist.h).  next and
