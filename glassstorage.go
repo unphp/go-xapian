@@ -813,6 +813,8 @@ func (gs *glassStorage) resetCaches() {
 	gs.docLensTable = nil
 	gs.docLensLoaded = false
 	gs.docLensErr = nil
+	// The value manager keeps cursors on the old tables.
+	gs.valueManager = nil
 }
 
 // Reopen reloads the database if the version file changed on disk.  A

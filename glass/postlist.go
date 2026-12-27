@@ -133,7 +133,9 @@ type PostList struct {
 	// tag is the current chunk's tag; pos is the position of iteration
 	// through it (pos == len(tag) is the native pos == end).
 	tag []byte
-	pos int
+	// tagBuf is the storage behind tag (reused by TagAppend).
+	tagBuf []byte
+	pos    int
 
 	firstDidInChunk uint32
 	lastDidInChunk  uint32
@@ -190,11 +192,12 @@ func (pl *PostList) init() {
 		pl.wdfUpperBound = 0
 		return
 	}
-	tag, err := pl.cursor.Tag()
+	tag, err := pl.cursor.TagAppend(pl.tagBuf[:0])
 	if err != nil {
 		panic(err)
 	}
 	pl.tag = tag
+	pl.tagBuf = tag
 	pl.pos = 0
 
 	pl.did = pl.readStartOfFirstChunk(&pl.termfreq, &pl.collfreq)
@@ -376,12 +379,13 @@ func (pl *PostList) nextChunk() {
 	}
 	pl.did = newdid
 
-	tag, err := pl.cursor.Tag()
+	tag, err := pl.cursor.TagAppend(pl.tagBuf[:0])
 	if err != nil {
 		pl.isAtEnd = true
 		panic(err)
 	}
 	pl.tag = tag
+	pl.tagBuf = tag
 	pl.pos = 0
 
 	pl.firstDidInChunk = pl.did
@@ -480,12 +484,13 @@ func (pl *PostList) moveToChunkContaining(desiredDid uint32) {
 	}
 	pl.isAtEnd = false
 
-	tag, err := pl.cursor.Tag()
+	tag, err := pl.cursor.TagAppend(pl.tagBuf[:0])
 	if err != nil {
 		pl.isAtEnd = true
 		panic(err)
 	}
 	pl.tag = tag
+	pl.tagBuf = tag
 	pl.pos = 0
 
 	if keypos == len(key) {
@@ -682,14 +687,9 @@ func (pl *PostList) OpenNearbyPostList(term string) (nearby *PostList, ok bool) 
 	if term == "" {
 		return nil, false
 	}
-	// cursor->clone(): a new cursor positioned on the current key.
-	c := pl.postlist.Cursor()
-	if key := pl.cursor.Key(); key != nil {
-		if _, err := c.FindGE(key); err != nil {
-			c = pl.postlist.Cursor()
-		}
-	}
-	nearby = newPostList(pl.postlist, pl.positions, term, c)
+	// cursor->clone(): a new cursor on the current key sharing the path
+	// blocks.
+	nearby = newPostList(pl.postlist, pl.positions, term, pl.cursor.Clone())
 	if nearby.GetTermfreq() == 0 {
 		return nil, true
 	}

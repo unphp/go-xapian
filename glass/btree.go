@@ -141,10 +141,42 @@ func (t *Table) readBlock(n uint32) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s block %d has revision %d, snapshot is revision %d",
 			ErrDatabaseModified, t.name, n, revisionOf(buf), t.revision)
 	}
-	if len(t.blockCache) < 64 {
+	if len(t.blockCache) < blockCacheBlocks {
 		t.blockCache[n] = buf
 	}
 	return buf, nil
+}
+
+// blockCacheBlocks bounds a table's shared block cache: the root, the
+// branch blocks and the most recently seen leaves; cursors keep the leaf
+// of their own path in addition, as Glass::Cursor does.
+const blockCacheBlocks = 128
+
+// readBlockInto is GlassTable::read_block for a cursor's own leaf buffer:
+// the block is read from the file into buf (Glass::Cursor::init allocates a
+// cursor's block buffers once and block_to_cursor reads into them; nothing
+// is allocated per block read).  The file is in the OS page cache after the
+// first read, as it is for libxapian.
+func (t *Table) readBlockInto(n uint32, buf []byte) error {
+	if t.reader != nil {
+		b, err := t.reader(n)
+		if err != nil {
+			return err
+		}
+		copy(buf, b)
+		return nil
+	}
+	if _, err := t.f.ReadAt(buf, int64(n)*int64(t.blockSize)); err != nil {
+		return fmt.Errorf("glass: %s: read block %d: %w", t.name, n, err)
+	}
+	if int(buf[4]) == levelFreelist {
+		return fmt.Errorf("glass: %s: block %d is a freelist block", t.name, n)
+	}
+	if t.checkRevision && revisionOf(buf) > t.revision {
+		return fmt.Errorf("%w: %s block %d has revision %d, snapshot is revision %d",
+			ErrDatabaseModified, t.name, n, revisionOf(buf), t.revision)
+	}
+	return nil
 }
 
 // readAnyBlock is readBlock without the freelist check, for the free list
@@ -257,6 +289,13 @@ type Cursor struct {
 	// path is findGE's scratch for the descent (reused, never reallocated
 	// once grown); the entries are copied into stack at the end.
 	path []cursorLevel
+	// bufs are the cursor's own leaf buffer (Glass::Cursor::data with its
+	// ref count): a leaf the cursor moves to is read into it, so no block
+	// read allocates; clone() shares it, and a cursor that moves a shared
+	// buffer gets a fresh one (Cursor::init: "if (data && refs() > 1) {
+	// --refs(); data = nullptr; }").  Slices into it (Key) stay valid until
+	// the cursor next changes leaf, as with libxapian's get_key.
+	bufs []*cblock
 	// valid reports whether the cursor is positioned on an item.
 	valid bool
 	// beforeFirst is set by Rewind: the next Next() call moves onto the first
@@ -270,6 +309,12 @@ type cursorLevel struct {
 	c int
 }
 
+// cblock is Glass::Cursor's ref-counted block buffer.
+type cblock struct {
+	data []byte
+	refs int
+}
+
 // Cursor returns a new unpositioned cursor.
 func (t *Table) Cursor() *Cursor { return &Cursor{t: t} }
 
@@ -279,7 +324,42 @@ func (c *Cursor) blockFor(k int, n uint32) ([]byte, error) {
 	if k < len(c.stack) && c.stack[k].n == n && c.stack[k].p != nil {
 		return c.stack[k].p, nil
 	}
-	return c.t.readBlock(n)
+	if k > 0 {
+		// Branch blocks are shared and never modified: hand out the
+		// table's cached copy (read on miss), as block_to_cursor's
+		// clone(C[j]) shares the table cursor's block.
+		return c.t.readBlock(n)
+	}
+	// The leaf is read into the cursor's own buffer: a cursor moving
+	// through many leaves must not churn the shared cache.
+	for len(c.bufs) <= k {
+		c.bufs = append(c.bufs, nil)
+	}
+	b := c.bufs[k]
+	if b == nil || b.refs > 1 {
+		if b != nil {
+			b.refs--
+		}
+		b = &cblock{data: make([]byte, c.t.blockSize), refs: 1}
+		c.bufs[k] = b
+	}
+	if err := c.t.readBlockInto(n, b.data); err != nil {
+		return nil, err
+	}
+	return b.data, nil
+}
+
+// Clone is GlassCursor::clone(): a new cursor on the same key whose path
+// shares this cursor's block buffers (so a find that stays in the same
+// branch blocks, as open_nearby_postlist's does, reads nothing).
+func (c *Cursor) Clone() *Cursor {
+	d := &Cursor{t: c.t, stack: append([]cursorLevel(nil), c.stack...), bufs: append([]*cblock(nil), c.bufs...), valid: c.valid}
+	for _, b := range d.bufs {
+		if b != nil {
+			b.refs++
+		}
+	}
+	return d
 }
 
 // Rewind positions before the first entry; use Next to visit entries in key order.
@@ -302,7 +382,7 @@ func (c *Cursor) Rewind() error {
 	for j := c.t.level; j > 0; j-- {
 		top := &path[len(path)-1]
 		child := branchItemAt(top.p, top.c).block
-		cp, err := c.t.readBlock(child)
+		cp, err := c.blockFor(j-1, child)
 		if err != nil {
 			return err
 		}
@@ -359,7 +439,8 @@ func (c *Cursor) findGE(key []byte) (bool, error) {
 		top := &path[len(path)-1]
 		top.c = findInBranch(top.p, key)
 		child := branchItemAt(top.p, top.c).block
-		cp, err := c.blockFor(L-j, child)
+		// stack[j-1] is the native C[j-1] (stack[0] the leaf).
+		cp, err := c.blockFor(j-1, child)
 		if err != nil {
 			return false, err
 		}
@@ -461,7 +542,10 @@ func (c *Cursor) Key() []byte {
 	if !c.valid {
 		return nil
 	}
-	return leafItemAt(c.stack[0].p, c.stack[0].c).key
+	// GlassCursor::get_key copies into current_key: the item lives in the
+	// cursor's leaf buffer, which the cursor's next move (or read_tag's
+	// step back to a first component) may overwrite.
+	return append([]byte(nil), leafItemAt(c.stack[0].p, c.stack[0].c).key...)
 }
 
 // Next advances to the next key (skipping tag continuation components).
@@ -508,7 +592,7 @@ func (c *Cursor) nextItem() error {
 	for ; j > 0; j-- {
 		parent := c.stack[j]
 		child := branchItemAt(parent.p, parent.c).block
-		cp, err := c.t.readBlock(child)
+		cp, err := c.blockFor(j-1, child)
 		if err != nil {
 			return err
 		}
@@ -541,7 +625,7 @@ func (c *Cursor) Prev() error {
 	for ; j > 0; j-- {
 		parent := c.stack[j]
 		child := branchItemAt(parent.p, parent.c).block
-		cp, err := c.t.readBlock(child)
+		cp, err := c.blockFor(j-1, child)
 		if err != nil {
 			return err
 		}
@@ -577,7 +661,12 @@ func (c *Cursor) PrevKey() error {
 
 // Tag returns the full tag of the current key.  The cursor must be on the
 // key's first component; afterwards it is left on the last component.
-func (c *Cursor) Tag() ([]byte, error) {
+func (c *Cursor) Tag() ([]byte, error) { return c.TagAppend(nil) }
+
+// TagAppend is GlassCursor::read_tag with current_tag's storage reused: the
+// tag of the current key is appended to buf (a posting list keeps one
+// buffer per list instead of allocating per chunk).
+func (c *Cursor) TagAppend(buf []byte) ([]byte, error) {
 	if !c.valid {
 		return nil, nil
 	}
@@ -588,23 +677,23 @@ func (c *Cursor) Tag() ([]byte, error) {
 			return nil, nil
 		}
 		// The cursor is on a continuation component (which is where FindGE
-		// lands when the key is not found exactly).  libxapian's read_tag
-		// steps back to the first component lazily; re-find the key, whose
-		// exact match is its first component.
-		found, err := c.findGE(it.key)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			return nil, fmt.Errorf("glass: %s: Tag() called on a continuation component", c.t.name)
+		// lands when the key is not found exactly).  GlassCursor::read_tag
+		// steps back to the first component with prev().
+		for !it.firstComponent() {
+			if err := c.Prev(); err != nil {
+				return nil, err
+			}
+			if !c.valid {
+				return nil, fmt.Errorf("glass: %s: Tag() continuation component without a first component", c.t.name)
+			}
+			it = leafItemAt(c.stack[0].p, c.stack[0].c)
 		}
 		it = leafItemAt(c.stack[0].p, c.stack[0].c)
 	}
 	if it.lastComponent() && !it.compressed() {
-		return append([]byte(nil), it.chunk()...), nil
+		return append(buf, it.chunk()...), nil
 	}
-	var raw []byte
-	raw = append(raw, it.chunk()...)
+	raw := append(buf, it.chunk()...)
 	for !it.lastComponent() {
 		if err := c.nextItem(); err != nil {
 			return nil, err
