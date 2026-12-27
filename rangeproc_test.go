@@ -93,8 +93,20 @@ func TestNumberRangeProcessorSearch(t *testing.T) {
 	if ms, _ := enq.GetMSet(0, 100); ms.Len() != 5 {
 		t.Fatalf("v size:-1..1: %d hits, want 5", ms.Len())
 	}
-	if _, err := qp2.Parse("size:1..x", FlagDefault); err == nil || !IsTypeError(err, "QueryParserError") {
-		t.Fatalf("non-numeric range: err = %v, want QueryParserError", err)
+	// A value with a ':' that no range processor accepts is lexed as
+	// ordinary text (libxapian: "Might be a boolean filter with .. in"),
+	// not an error.
+	for _, q := range []string{"size:1..x", "size:abc..5"} {
+		n, err := qp2.Parse(q, FlagDefault)
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+		if strings.Contains(diffDescribe(n.node), "VALUE_") {
+			t.Fatalf("%q produced a value range: %s", q, diffDescribe(n.node))
+		}
+	}
+	if _, err := qp.Parse("1999-03-12..2001", FlagDefault); err == nil {
+		t.Fatal("unprefixed malformed range accepted")
 	}
 }
 
@@ -121,9 +133,14 @@ func TestDateRangeProcessorForms(t *testing.T) {
 			t.Errorf("%q = %s, want %s", q, got, want)
 		}
 	}
+	// Mixed date forms are not a range; the lexer falls back to text.
 	for _, q := range []string{"date:1999-03-12..2001", "date:2002..2001-04-14"} {
-		if _, err := qp.Parse(q, FlagDefault); err == nil {
-			t.Fatalf("%q accepted", q)
+		n, err := qp.Parse(q, FlagDefault)
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+		if strings.Contains(diffDescribe(n.node), "VALUE_") {
+			t.Fatalf("%q produced a value range: %s", q, diffDescribe(n.node))
 		}
 	}
 }

@@ -52,6 +52,62 @@ func TestQueryParserNativeVectors(t *testing.T) {
 			if err := qp.AddValueRangeProcessor(NewStringValueRangeProcessor(0, "")); err != nil {
 				t.Fatal(err)
 			}
+		case "range2":
+			// qp_range2.
+			if err := qp.AddBooleanPrefix("test", "XTEST", true); err != nil {
+				t.Fatal(err)
+			}
+			add := func(proc ValueRangeProcessor) {
+				if err := qp.AddValueRangeProcessor(proc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(NewDateValueRangeProcessor(1, ""))
+			add(NewDateValueRangeProcessor(1, "date:"))
+			add(NewNumberValueRangeProcessor(2, ""))
+			cash := NewNumberValueRangeProcessor(4, "$")
+			cash.Repeated = true
+			add(cash)
+			weight := NewNumberValueRangeProcessor(5, "kg")
+			weight.Suffix, weight.Repeated = true, true
+			add(weight)
+			bang := NewNumberValueRangeProcessor(6, "!")
+			bang.Suffix = true
+			add(bang)
+			add(NewStringValueRangeProcessor(3, ""))
+		case "range4":
+			// qp_range4.
+			if err := qp.AddBooleanPrefix("id", "Q", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := qp.AddBooleanPrefix("hello", "XHELLO", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := qp.AddValueRangeProcessor(NewStringValueRangeProcessor(1, "hello:")); err != nil {
+				t.Fatal(err)
+			}
+		case "fieldproc1":
+			// qp_fieldproc1.
+			if err := qp.AddPrefixProcessor("title", titleFieldProcessor{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := qp.AddPrefixProcessor("subject", titleFieldProcessor{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := qp.AddBooleanPrefixProcessor("host", hostFieldProcessor{}, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := qp.AddBooleanPrefixProcessor("host2", hostFieldProcessor{}, true); err != nil {
+				t.Fatal(err)
+			}
+		case "fieldproc3":
+			// qp_fieldproc3.
+			if err := qp.AddBooleanPrefixProcessor("date", dateFieldProcessor{}, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := qp.AddValueRangeProcessor(NewDateValueRangeProcessor(1, "date:")); err != nil {
+				t.Fatal(err)
+			}
 		}
 		node, err := qp.parse(v.query, v.flags)
 		var got string
@@ -77,4 +133,48 @@ func TestQueryParserNativeVectors(t *testing.T) {
 	if len(failures) > 0 {
 		t.Fatalf("%d of %d native QueryParser vectors differ", len(failures), len(nativeQPVectors))
 	}
+}
+
+// Field processors of libxapian's api_queryparser.cc tests.
+
+type titleFieldProcessor struct{}
+
+func (titleFieldProcessor) ProcessField(word string) (*Query, error) {
+	if word == "all" {
+		return &Query{node: &queryNode{op: opTerm}}, nil // MatchAll
+	}
+	return &Query{node: qTerm("S" + word)}, nil
+}
+
+type hostFieldProcessor struct{}
+
+func (hostFieldProcessor) ProcessField(word string) (*Query, error) {
+	if word == "*" {
+		return &Query{node: &queryNode{op: opTerm}}, nil
+	}
+	return &Query{node: qTerm("H" + strings.ToLower(word))}, nil
+}
+
+type dateFieldProcessor struct{}
+
+func (dateFieldProcessor) ProcessField(word string) (*Query, error) {
+	switch word {
+	case "today":
+		return valueGe(1, "20120725"), nil
+	case "this week":
+		return valueGe(1, "20120723"), nil
+	case "this month":
+		return valueGe(1, "20120701"), nil
+	case "this year":
+		return valueGe(1, "20120101"), nil
+	case "this decade":
+		return valueGe(1, "20100101"), nil
+	case "this century":
+		return valueGe(1, "20000101"), nil
+	}
+	return nil, newError("QueryParserError", "Didn't understand date specification '%s'", word)
+}
+
+func valueGe(slot ValueSlot, v string) *Query {
+	return &Query{node: &queryNode{op: OpValueGe, slot: slot, value: v}}
 }

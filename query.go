@@ -99,14 +99,21 @@ func (q *Query) Close() {
 // before parsing if you rely on database-backed features (stemming decisions,
 // wildcard expansion, spelling suggestions, …).
 type QueryParser struct {
-	db               *Database
-	defaultOp        QueryOp
-	prefixes         map[string]string
-	stem             *Stem
-	stemStrategy     StemmingStrategy
-	stopper          map[string]bool
-	stopStrategy     StopStrategy
-	rangeProcs       []ValueRangeProcessor
+	db            *Database
+	defaultOp     QueryOp
+	prefixes      map[string]string
+	stem          *Stem
+	stemStrategy  StemmingStrategy
+	stopper       map[string]bool
+	stopStrategy  StopStrategy
+	rangeProcs    []ValueRangeProcessor
+	procExclusive map[string]bool
+	procPlain     map[string]bool // FieldProcessors registered via AddPrefixProcessor
+	// booleanPrefixes: field -> (prefix, exclusive); fieldProcs: field ->
+	// processor (non-boolean via AddPrefixProcessor, boolean via
+	// AddBooleanPrefixProcessor).
+	booleanPrefixes  map[string]*qpBoolPrefix
+	fieldProcs       map[string]FieldProcessor
 	rawQuery         string // query string being parsed (for corrected-query tracking)
 	correctedQuery   string // query string with spelling suggestions applied
 	correctionOffset int    // byte delta between original rawQuery and correctedQuery
@@ -163,6 +170,12 @@ func (qp *QueryParser) AddPrefix(field, prefix string) error {
 	// Xapian allows an optional trailing ':' on the field name for consistency
 	// with range prefixes.
 	field = strings.TrimSuffix(field, ":")
+	if _, ok := qp.booleanPrefixes[field]; ok {
+		return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+	}
+	if qp.procExclusive[field] {
+		return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+	}
 	qp.prefixes[field] = prefix
 	return nil
 }
@@ -254,6 +267,128 @@ func (qp *QueryParser) SetStopperStrategy(strategy StopStrategy) error {
 	}
 	qp.stopStrategy = strategy
 	return nil
+}
+
+// FieldProcessor turns a field's value into a query
+// (Xapian::FieldProcessor::operator()).  ProcessField returns an error for a
+// value the processor does not understand (QueryParserError).
+type FieldProcessor interface {
+	ProcessField(word string) (*Query, error)
+}
+
+type qpBoolPrefix struct {
+	prefix    string
+	exclusive bool // Xapian: exclusive=true groups the field's own filters with OR
+}
+
+// AddBooleanPrefix registers field as a boolean filter prefix
+// (Xapian::QueryParser::add_boolean_prefix(field, prefix, exclusive)):
+// `field:value` becomes the plain term prefix+value (no stemming, case kept)
+// and acts as a FILTER.  With exclusive=true, several filters of the same
+// field are OR'd and different fields are AND'd; with exclusive=false all
+// non-exclusive filters are AND'd together.
+func (qp *QueryParser) AddBooleanPrefix(field, prefix string, exclusive bool) error {
+	if qp == nil || qp.closed {
+		return ErrClosed
+	}
+	field = trimFieldSuffix(field)
+	if field == "" {
+		return newError("UnimplementedError", "Can't set the empty prefix to be a boolean filter")
+	}
+	if qp.booleanPrefixes == nil {
+		qp.booleanPrefixes = map[string]*qpBoolPrefix{}
+	}
+	if qp.fieldProcs != nil {
+		if _, ok := qp.fieldProcs[field]; ok {
+			return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+		}
+	}
+	if prev, ok := qp.booleanPrefixes[field]; ok {
+		if prev.exclusive != exclusive {
+			return newError("InvalidOperationError", "add_boolean_prefix() with different values of the 'exclusive' parameter")
+		}
+		prev.prefix = prefix
+		return nil
+	}
+	if qp.prefixes != nil {
+		if _, ok := qp.prefixes[field]; ok {
+			return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+		}
+	}
+	qp.booleanPrefixes[field] = &qpBoolPrefix{prefix: prefix, exclusive: exclusive}
+	return nil
+}
+
+// AddBooleanPrefixProcessor registers a FieldProcessor for a boolean filter
+// field (Xapian::QueryParser::add_boolean_prefix(field, proc, exclusive)).
+func (qp *QueryParser) AddBooleanPrefixProcessor(field string, proc FieldProcessor, exclusive bool) error {
+	if qp == nil || qp.closed {
+		return ErrClosed
+	}
+	if proc == nil {
+		return newError("InvalidArgumentError", "nil FieldProcessor")
+	}
+	field = trimFieldSuffix(field)
+	if field == "" {
+		return newError("UnimplementedError", "Can't set the empty prefix to be a boolean filter")
+	}
+	if _, ok := qp.booleanPrefixes[field]; ok {
+		return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+	}
+	if qp.fieldProcs == nil {
+		qp.fieldProcs = map[string]FieldProcessor{}
+	}
+	if old, ok := qp.fieldProcs[field]; ok && old != nil {
+		if qp.procExclusive[field] != exclusive {
+			return newError("InvalidOperationError", "add_boolean_prefix() with different values of the 'exclusive' parameter")
+		}
+	}
+	if qp.procExclusive == nil {
+		qp.procExclusive = map[string]bool{}
+	}
+	if _, plain := qp.prefixes[field]; plain && exclusive {
+		return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+	}
+	qp.procExclusive[field] = exclusive
+	delete(qp.procPlain, field)
+	qp.fieldProcs[field] = proc
+	return nil
+}
+
+// AddPrefixProcessor registers a FieldProcessor for a free-text field
+// (Xapian::QueryParser::add_prefix(field, proc)): each word of the field is
+// passed to the processor instead of being prefixed and stemmed.
+func (qp *QueryParser) AddPrefixProcessor(field string, proc FieldProcessor) error {
+	if qp == nil || qp.closed {
+		return ErrClosed
+	}
+	if proc == nil {
+		return newError("InvalidArgumentError", "nil FieldProcessor")
+	}
+	field = trimFieldSuffix(field)
+	if _, ok := qp.booleanPrefixes[field]; ok {
+		return newError("InvalidOperationError", "Can't use add_prefix() and add_boolean_prefix() on the same field name")
+	}
+	if qp.fieldProcs == nil {
+		qp.fieldProcs = map[string]FieldProcessor{}
+	}
+	if qp.procExclusive == nil {
+		qp.procExclusive = map[string]bool{}
+	}
+	delete(qp.procExclusive, field)
+	if qp.procPlain == nil {
+		qp.procPlain = map[string]bool{}
+	}
+	qp.procPlain[field] = true
+	qp.fieldProcs[field] = proc
+	return nil
+}
+
+func trimFieldSuffix(field string) string {
+	if len(field) > 0 && field[len(field)-1] == ':' {
+		return field[:len(field)-1]
+	}
+	return field
 }
 
 // AddValueRangeProcessor registers a processor for "lo..hi" tokens

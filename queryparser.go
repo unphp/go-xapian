@@ -2,6 +2,7 @@ package xapian
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -269,10 +270,30 @@ func (p *qpProb) appendFilterRange(grouping string, q *pq) {
 	p.filters[grouping] = qOrEq(p.filters[grouping], q)
 }
 
-// mergeFilters ANDs the per-grouping filters.
+// appendFilter combines boolean filters: filters of an exclusive field
+// (grouping = field name) are OR'd together, non-exclusive ones (empty
+// grouping) are AND'd (ProbQuery::append_filter).
+func (p *qpProb) appendFilter(grouping string, q *pq) {
+	if p.filters == nil {
+		p.filters = map[string]*pq{}
+	}
+	if old, ok := p.filters[grouping]; !ok {
+		p.filterKeys = append(p.filterKeys, grouping)
+		p.filters[grouping] = q
+	} else if grouping != "" {
+		p.filters[grouping] = qOrEq(old, q)
+	} else {
+		p.filters[grouping] = qAndEq(old, q)
+	}
+}
+
+// mergeFilters ANDs the per-grouping filters (ProbQuery::merge_filters; the
+// std::map iterates groupings in sorted order).
 func (p *qpProb) mergeFilters() *pq {
+	keys := append([]string(nil), p.filterKeys...)
+	sort.Strings(keys)
 	var q *pq
-	for _, k := range p.filterKeys {
+	for _, k := range keys {
 		q = qAddToQuery(q, OpAnd, p.filters[k])
 	}
 	return q
@@ -290,7 +311,14 @@ type qpTerms struct {
 	prefixes []string
 }
 
-type qpField struct{ prefixes []string }
+type qpField struct {
+	prefixes []string
+	// fType: 0 non-boolean, 1 boolean (exclusive grouping = field name),
+	// 2 boolean inclusive (empty grouping: AND'd with other inclusive ones).
+	fType    int
+	grouping string
+	proc     FieldProcessor
+}
 
 type qpTerm struct {
 	q         *pq    // RANGE tokens: the value-range query
@@ -431,6 +459,17 @@ func (t *qpTerm) makeTerm(st *qpState, prefix string) string {
 
 // query is Term::get_query().
 func (t *qpTerm) query(st *qpState) *pq {
+	if t.field.proc != nil && len(t.field.prefixes) == 0 {
+		if q, err := t.field.proc.ProcessField(t.name); err != nil {
+			st.err = err.Error()
+			return &pq{}
+		} else if q == nil || q.closed {
+			st.err = "FieldProcessor returned no query"
+			return &pq{}
+		} else {
+			return &pq{q.node}
+		}
+	}
 	prefixes := t.field.prefixes
 	var q *pq
 	for _, p := range prefixes {
@@ -1146,6 +1185,10 @@ mainLoop:
 						}
 						if q, grouping, ok := st.rangeQuery(a, b); ok {
 							lx.emit(tkRANGE, &qpTerm{name: grouping, q: q})
+						} else if strings.Contains(a[1:], ":") {
+							// Might be a boolean filter containing "..":
+							// leave it to the normal lexing.
+							break
 						} else {
 							st.err = "Unknown range operation"
 							return
@@ -1315,6 +1358,50 @@ mainLoop:
 					if f, ok := st.fields[fieldName]; ok {
 						ch := lx.at(p)
 						field = f
+						if f.fType != 0 {
+							// Boolean filter field (Xapian: BOOLEAN_FILTER):
+							// the value is read up to whitespace/')' or as a
+							// quoted string and passed through unchanged.
+							if mode == lxInGroup || mode == lxInGroup2 {
+								mode = lxDefault
+							}
+							it = p
+							var name strings.Builder
+							if lx.at(it) == '"' || lx.at(it) == 0x201c || lx.at(it) == 0x201d {
+								quote := lx.at(it)
+								it++
+								for it < n {
+									if lx.at(it) == quote {
+										it++
+										break
+									}
+									name.WriteRune(lx.at(it))
+									it++
+								}
+							} else {
+								for it < n && lx.at(it) > ' ' && lx.at(it) != ')' {
+									name.WriteRune(lx.at(it))
+									it++
+								}
+							}
+							// Boolean filter terms carry no position (libxapian).
+							tok := &qpTerm{name: name.String(), field: f, unstemmed: fieldName + ":" + name.String()}
+							if f.proc != nil {
+								if q, err := f.proc.ProcessField(tok.name); err != nil {
+									st.err = err.Error()
+									return
+								} else if q == nil || q.closed {
+									st.err = "FieldProcessor returned no query"
+									return
+								} else {
+									tok.q = &pq{q.node}
+								}
+							} else {
+								tok.q = qTermNode(f.prefixes[0]+tok.name, tok.pos)
+							}
+							lx.emit(tkBooleanFilter, tok)
+							continue mainLoop
+						}
 						if flags&FlagPhrase != 0 && qpIsDoubleQuote(ch) {
 							mode = lxInPrefixedQuotes
 							lx.emit(tkQUOTE, nil)
@@ -1661,9 +1748,30 @@ func (qp *QueryParser) parseOnce(queryString string, flags QueryParserFlag) (*qu
 	if qp.prefixes == nil {
 		qp.prefixes = make(map[string]string)
 	}
-	st.fields = make(map[string]*qpField, len(qp.prefixes))
+	st.fields = make(map[string]*qpField, len(qp.prefixes)+len(qp.booleanPrefixes)+len(qp.fieldProcs))
 	for f, p := range qp.prefixes {
-		st.fields[f] = &qpField{prefixes: []string{p}}
+		st.fields[f] = &qpField{prefixes: []string{p}, proc: qp.fieldProcs[f]}
+	}
+	for f, b := range qp.booleanPrefixes {
+		ft := 2
+		g := ""
+		if b.exclusive {
+			ft, g = 1, f
+		}
+		st.fields[f] = &qpField{prefixes: []string{b.prefix}, fType: ft, grouping: g}
+	}
+	for f, proc := range qp.fieldProcs {
+		if qp.procPlain[f] {
+			if _, exists := st.fields[f]; !exists {
+				st.fields[f] = &qpField{proc: proc}
+			}
+			continue
+		}
+		ft, g := 2, ""
+		if qp.procExclusive[f] {
+			ft, g = 1, f
+		}
+		st.fields[f] = &qpField{fType: ft, grouping: g, proc: proc}
 	}
 	st.defaultField = &qpField{prefixes: []string{""}}
 	st.prefixStack = []*qpField{st.defaultField}

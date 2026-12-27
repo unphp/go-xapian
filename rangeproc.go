@@ -16,9 +16,13 @@ type ValueRangeProcessor interface {
 // suffix when suffix=true) must be present and is stripped before the
 // bounds are compared as strings (Xapian::StringValueRangeProcessor).
 type RangeProcessor struct {
-	Slot   ValueSlot
-	Str    string // prefix (or suffix when Suffix is set)
+	Slot ValueSlot
+	Str  string // prefix (or suffix when Suffix is set)
+	// Suffix matches Str at the end of the bounds (Xapian::RP_SUFFIX).
 	Suffix bool
+	// Repeated lets both bounds carry the prefix/suffix
+	// (Xapian::RP_REPEATED); without it only the lower bound is stripped.
+	Repeated bool
 }
 
 // NewStringValueRangeProcessor mirrors Xapian::StringValueRangeProcessor.
@@ -26,27 +30,63 @@ func NewStringValueRangeProcessor(slot ValueSlot, str string) *RangeProcessor {
 	return &RangeProcessor{Slot: slot, Str: str}
 }
 
+// strip removes the processor's prefix or suffix from the bounds exactly as
+// RangeProcessor::check_range does; ok is false when the range is not ours.
+func (rp *RangeProcessor) strip(b, e string) (string, string, bool) {
+	str := rp.Str
+	if str == "" {
+		return b, e, true
+	}
+	prefix := !rp.Suffix
+	repeated := rp.Repeated
+	var offB, offE int
+	lenB, lenE := -1, -1
+	switch {
+	case repeated && prefix && b == "":
+		if !strings.HasPrefix(e, str) {
+			return "", "", false
+		}
+		offE = len(str)
+	case repeated && !prefix && e == "":
+		if !strings.HasSuffix(b, str) {
+			return "", "", false
+		}
+		lenB = len(b) - len(str)
+	case prefix:
+		if !strings.HasPrefix(b, str) {
+			return "", "", false
+		}
+		offB = len(str)
+		if repeated && strings.HasPrefix(e, str) {
+			offE = offB
+		}
+	default:
+		if !strings.HasSuffix(e, str) {
+			return "", "", false
+		}
+		lenE = len(e) - len(str)
+		if repeated && strings.HasSuffix(b, str) {
+			lenB = len(b) - len(str)
+		}
+	}
+	if lenB >= 0 {
+		b = b[:lenB]
+	} else {
+		b = b[offB:]
+	}
+	if lenE >= 0 {
+		e = e[:lenE]
+	} else {
+		e = e[offE:]
+	}
+	return b, e, true
+}
+
 // CheckRange implements ValueRangeProcessor (RangeProcessor::check_range).
 func (rp *RangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, string, string, bool) {
-	if rp.Str == "" {
-		return rp.plainRange(b, e)
-	}
-	if rp.Suffix {
-		if !strings.HasSuffix(e, rp.Str) {
-			return 0, 0, "", "", false
-		}
-		e = e[:len(e)-len(rp.Str)]
-		if strings.HasSuffix(b, rp.Str) {
-			b = b[:len(b)-len(rp.Str)]
-		}
-		return rp.plainRange(b, e)
-	}
-	if !strings.HasPrefix(b, rp.Str) {
+	b, e, ok := rp.strip(b, e)
+	if !ok {
 		return 0, 0, "", "", false
-	}
-	b = b[len(rp.Str):]
-	if strings.HasPrefix(e, rp.Str) {
-		e = e[len(rp.Str):]
 	}
 	return rp.plainRange(b, e)
 }
@@ -61,8 +101,10 @@ func (rp *RangeProcessor) plainRange(b, e string) (QueryOp, ValueSlot, string, s
 // NumberRangeProcessor compares numeric bounds through
 // SortableSerialise (Xapian::NumberValueRangeProcessor).
 type NumberRangeProcessor struct {
-	Slot ValueSlot
-	Str  string
+	Slot     ValueSlot
+	Str      string
+	Suffix   bool
+	Repeated bool
 }
 
 // NewNumberValueRangeProcessor mirrors Xapian::NumberValueRangeProcessor.
@@ -72,14 +114,10 @@ func NewNumberValueRangeProcessor(slot ValueSlot, str string) *NumberRangeProces
 
 // CheckRange implements ValueRangeProcessor.
 func (np *NumberRangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, string, string, bool) {
-	if np.Str != "" && !strings.HasPrefix(b, np.Str) {
+	base := RangeProcessor{Slot: np.Slot, Str: np.Str, Suffix: np.Suffix, Repeated: np.Repeated}
+	b, e, ok := base.strip(b, e)
+	if !ok {
 		return 0, 0, "", "", false
-	}
-	if np.Str != "" {
-		b = b[len(np.Str):]
-		if strings.HasPrefix(e, np.Str) {
-			e = e[len(np.Str):]
-		}
 	}
 	if b != "" {
 		v, ok := parseRangeNumber(b)
@@ -128,6 +166,8 @@ func parseRangeNumber(s string) (string, bool) {
 type DateRangeProcessor struct {
 	Slot      ValueSlot
 	Str       string
+	Suffix    bool
+	Repeated  bool
 	PreferMDY bool
 	EpochYear int
 }
@@ -231,14 +271,10 @@ func fmtInt(v, w int) string {
 
 // CheckRange implements ValueRangeProcessor (DateRangeProcessor::operator()).
 func (dp *DateRangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, string, string, bool) {
-	if dp.Str != "" && !strings.HasPrefix(b, dp.Str) {
+	base := RangeProcessor{Slot: dp.Slot, Str: dp.Str, Suffix: dp.Suffix, Repeated: dp.Repeated}
+	b, e, ok := base.strip(b, e)
+	if !ok {
 		return 0, 0, "", "", false
-	}
-	if dp.Str != "" {
-		b = b[len(dp.Str):]
-		if strings.HasPrefix(e, dp.Str) {
-			e = e[len(dp.Str):]
-		}
 	}
 	if (len(b) == 8 || b == "") && (len(e) == 8 || e == "") && allDigits(b) && allDigits(e) {
 		return (&RangeProcessor{Slot: dp.Slot}).plainRange(b, e)

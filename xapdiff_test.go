@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func diffDescribe(n *queryNode) string {
@@ -30,12 +31,20 @@ func diffDescribe(n *queryNode) string {
 			return "<alldocuments>"
 		}
 		var b strings.Builder
-		for _, r := range t {
+		for i := 0; i < len(t); {
+			r, size := utf8.DecodeRuneInString(t[i:])
+			if r == utf8.RuneError && size == 1 {
+				// Invalid byte (strict_deref yields it with the top bit set).
+				fmt.Fprintf(&b, "\\x%02x", t[i])
+				i++
+				continue
+			}
 			if r >= ' ' && r != '\\' && r != 127 {
 				b.WriteRune(r)
 			} else {
 				fmt.Fprintf(&b, "\\x%02x", r)
 			}
+			i += size
 		}
 		return b.String()
 	}

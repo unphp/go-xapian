@@ -412,10 +412,33 @@ func (p *qpParser) reduce(rule int) {
 		pr := yymsp(-2).val.prob
 		pr.hate = qAddToQuery(pr.hate, OpOr, yymsp(0).val.q)
 		lhs.prob = pr
-	case 21, 23: // prob ::= BOOLEAN_FILTER / LOVE BOOLEAN_FILTER (unsupported)
-		lhs.prob = &qpProb{}
-	case 22, 24, 19, 20: // prob ::= stop_prob BOOLEAN_FILTER, ...
-		lhs.prob = yymsp(-1).val.prob
+	case 19: // prob ::= HATE BOOLEAN_FILTER
+		pr := &qpProb{hate: yymsp(0).val.term.q}
+		lhs.prob = pr
+	case 20: // prob ::= stop_prob HATE BOOLEAN_FILTER
+		pr := yymsp(-2).val.prob
+		pr.hate = qAddToQuery(pr.hate, OpOr, yymsp(0).val.term.q)
+		lhs.prob = pr
+	case 21: // prob ::= BOOLEAN_FILTER
+		pr := &qpProb{}
+		t := yymsp(0).val.term
+		pr.addFilter(t.field.grouping, t.q)
+		lhs.prob = pr
+	case 22: // prob ::= stop_prob BOOLEAN_FILTER
+		pr := yymsp(-1).val.prob
+		t := yymsp(0).val.term
+		pr.appendFilter(t.field.grouping, t.q)
+		lhs.prob = pr
+	case 23: // prob ::= LOVE BOOLEAN_FILTER (same as BOOLEAN_FILTER)
+		pr := &qpProb{}
+		t := yymsp(0).val.term
+		pr.addFilter(t.field.grouping, t.q)
+		lhs.prob = pr
+	case 24: // prob ::= stop_prob LOVE BOOLEAN_FILTER
+		pr := yymsp(-2).val.prob
+		t := yymsp(0).val.term
+		pr.appendFilter(t.field.grouping, t.q)
+		lhs.prob = pr
 	case 25: // stop_prob ::= stop_term
 		lhs.prob = &qpProb{query: yymsp(0).val.q}
 	case 56: // stop_prob ::= prob
