@@ -14,6 +14,7 @@ package matcher
 import (
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/unphp/go-xapian/glass"
 )
@@ -336,6 +337,9 @@ type SelectPostList struct {
 	WrapperPostList
 	cachedWeight float64
 	pltree       PostListTree
+	// Termfreq overrides the child's term frequency when non-zero (the
+	// positional lists set termfreq = pl->get_termfreq() / N).
+	Termfreq uint32
 	// Accepted / Rejected feed the estimate.
 	Accepted   uint32
 	Rejected   uint32
@@ -690,3 +694,5 @@ func (e *EmptyPostList) GetDocIDRange() (uint32, uint32) { return 1, 0 }
 func (e *EmptyPostList) Description() string { return "EmptyPostList" }
 
 func fmtDual(v float64) string { return fmt.Sprintf("%g", v) }
+
+func uitoa(n uint32) string { return strconv.FormatUint(uint64(n), 10) }
