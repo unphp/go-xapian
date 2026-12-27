@@ -312,6 +312,11 @@ func (e *Enquire) getMSet(first, maxItems uint, allowPruning bool) (*MSet, error
 		return nil, ErrClosed
 	}
 	e.lastPruned = nil
+	// Local glass databases use the ported matcher (T12); the original
+	// evaluator below remains as the fallback and for comparison.
+	if ms, ok, err := e.matchPorted(uint(first), uint(maxItems), allowPruning); ok {
+		return ms, err
+	}
 	// A remote (Xapian wire protocol) database evaluates the query on the
 	// server and returns only the requested page, as Xapian's RemoteDatabase
 	// does; match spies then see the returned page.

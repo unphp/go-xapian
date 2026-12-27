@@ -224,6 +224,10 @@ func NewValueStreamDocument(db ValueListSource) *ValueStreamDocument {
 	return &ValueStreamDocument{valuelists: map[uint32]ValueListIter{}, database: db}
 }
 
+// NewShard is ValueStreamDocument::new_shard: drop the previous shard's
+// value streams.
+func (d *ValueStreamDocument) NewShard() { d.valuelists = map[uint32]ValueListIter{} }
+
 // SetDocument is ValueStreamDocument::set_document.
 func (d *ValueStreamDocument) SetDocument(did uint32) { d.did = did }
 

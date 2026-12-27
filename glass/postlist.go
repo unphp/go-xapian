@@ -110,6 +110,9 @@ type PostList struct {
 	// positionList is the reusable position list
 	// (GlassPostList::positionlist), created lazily by ReadPositionList.
 	positionList *RePositionList
+	// allDocsMode marks the doclen list used as GlassAllDocsPostList: term
+	// frequency forced to the document count, wdf 1 and no positions.
+	allDocsMode bool
 
 	term     string
 	termfreq uint32
@@ -384,6 +387,15 @@ func (pl *PostList) GetDocID() uint32 { return pl.did }
 // document (for the doclen list, the document length).
 func (pl *PostList) GetWDF() uint32 { return pl.wdf }
 
+// SetAllDocs turns the doclen list into GlassAllDocsPostList(doccount).
+func (pl *PostList) SetAllDocs(doccount uint32) {
+	pl.termfreq = doccount
+	pl.allDocsMode = true
+}
+
+// AllDocs reports whether this is an all-documents list.
+func (pl *PostList) AllDocs() bool { return pl.allDocsMode }
+
 // currentChunkContains reports whether desiredDid lies in the range covered
 // by the current chunk (GlassPostList::current_chunk_contains).
 func (pl *PostList) currentChunkContains(desiredDid uint32) bool {
@@ -552,6 +564,9 @@ func (pl *PostList) GetWDFUpperBound() uint32 { return pl.wdfUpperBound }
 // document, reusing one GlassRePositionList across calls
 // (GlassPostList::read_position_list).
 func (pl *PostList) ReadPositionList() (PositionList, error) {
+	if pl.allDocsMode {
+		return nil, ErrAllDocsPositions
+	}
 	if pl.positions == nil {
 		return nil, ErrClosed
 	}
@@ -569,6 +584,9 @@ func (pl *PostList) ReadPositionList() (PositionList, error) {
 // OpenPositionList gets the list of positions of the term in the current
 // document as an independent object (GlassPostList::open_position_list).
 func (pl *PostList) OpenPositionList() (PositionList, error) {
+	if pl.allDocsMode {
+		return nil, ErrAllDocsPositions
+	}
 	if pl.positions == nil {
 		return nil, ErrClosed
 	}

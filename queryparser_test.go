@@ -16,7 +16,8 @@ func qNear(dist uint32, subs ...*queryNode) *queryNode {
 	return &queryNode{op: OpNear, sub: subs, distance: dist}
 }
 func qWild(pattern, prefix string) *queryNode {
-	return &queryNode{op: OpWildcard, term: pattern, prefix: prefix}
+	// Both glob characters are active (WILDCARD_PATTERN_MULTI | _SINGLE).
+	return &queryNode{op: OpWildcard, term: pattern, prefix: prefix, wildFlags: 3}
 }
 func qFuzzy(word, prefix string, dist uint32) *queryNode {
 	return &queryNode{op: OpEditDistance, term: word, prefix: prefix, distance: dist}
@@ -274,10 +275,10 @@ func TestParseWildcards(t *testing.T) {
 
 	// Glob wildcards take precedence over FlagWildcard.
 	checkParse(t, qp, "fre*", FlagWildcard|FlagWildcardMulti, qWild("fre*", ""))
-	checkParse(t, qp, "searc?", FlagWildcardSingle, qWild("searc?", ""))
-	checkParse(t, qp, "*abc*", FlagWildcardMulti, qWild("*abc*", ""))
+	checkParse(t, qp, "searc?", FlagWildcardSingle, &queryNode{op: OpWildcard, term: "searc?", wildFlags: 2})
+	checkParse(t, qp, "*abc*", FlagWildcardMulti, &queryNode{op: OpWildcard, term: "*abc*", wildFlags: 1})
 	checkParse(t, qp, "a?c*", FlagWildcardMulti|FlagWildcardSingle, qWild("a?c*", ""))
-	checkParse(t, qp, "a?c*", FlagWildcardMulti, qOp(OpOr, qTerm("a"), qWild("c*", "")))
+	checkParse(t, qp, "a?c*", FlagWildcardMulti, qOp(OpOr, qTerm("a"), &queryNode{op: OpWildcard, term: "c*", wildFlags: 1}))
 
 	// No wildcard flags: '*' and '?' are stripped.
 	checkParse(t, qp, "fre*", 0, qTerm("fre"))
@@ -382,7 +383,7 @@ func TestParsePartialFlag(t *testing.T) {
 	// libxapian) ORed with the exact term.  It does NOT tolerate incomplete
 	// boolean operators.
 	checkParse(t, qp, "foo", FlagDefault|FlagPartial,
-		qOp(OpOr, &queryNode{op: OpWildcard, term: "foo*", limit: 100}, qTerm("foo")))
+		qOp(OpOr, &queryNode{op: OpWildcard, term: "foo*", limit: 100, wildFlags: 1}, qTerm("foo")))
 	checkParse(t, qp, "foo ", FlagDefault|FlagPartial, qTerm("foo"))
 	for _, q := range []string{"foo AND", "foo OR", "foo AND NOT", "foo XOR", "foo AND "} {
 		if _, err := qp.parse(q, FlagDefault|FlagPartial); !IsTypeError(err, "QueryParserError") {

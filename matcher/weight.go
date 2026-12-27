@@ -180,6 +180,7 @@ type weightInit struct {
 // getters the scheme's init(factor) reads.
 func (w *weightBase) prepareTerm(stats *WeightStats, queryLength uint32, term string, wqf uint32, wdfUB uint32) {
 	w.stats, w.shard = stats, ShardStats{}
+	w.wdfUB = wdfUB
 	w.collectionSize = stats.CollectionSize
 	w.rsetSize = stats.RSetSize
 	w.averageLength = stats.AverageLength()

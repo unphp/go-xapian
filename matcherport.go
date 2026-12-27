@@ -1,0 +1,404 @@
+// Copyright (C) The Xapian developers (original C++ code).
+// Copyright (C) 2026 unphp (Go port).
+//
+// Ported from xapian-core 2.2.1: backends/glass/glass_database.cc (the
+// read-side Database::Internal methods: open_leaf_postlist, open_allterms,
+// open_value_list, get_doclength, get_unique_terms, get_wdfdocmax, the
+// version-file statistics and get_used_docid_range) as the ShardDB the
+// matcher port sees, and Enquire::Internal::get_mset's parameter handling
+// (api/enquire.cc: the default check_at_least, the empty-query MSet).
+//
+// SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+
+package xapian
+
+import (
+	"os"
+
+	"github.com/unphp/go-xapian/glass"
+	"github.com/unphp/go-xapian/matcher"
+)
+
+// portedMatcher selects the ported matcher for local glass databases; set
+// XAPIAN_LEGACY_EVALUATOR=1 to use the original set-based evaluator instead
+// (three-way comparison during the port).
+var portedMatcher = os.Getenv("XAPIAN_LEGACY_EVALUATOR") == ""
+
+// glassShard adapts a read-only glass database to matcher.ShardDB.  All
+// table access goes through the handle's read lock, one call at a time.
+type glassShard struct {
+	gs       *glassStorage
+	lock     func()
+	unlock   func()
+	postlist *glass.Table
+	termlist *glass.Table
+	position *glass.Table
+	doclenPl *glass.PostList
+	vm       *glass.ValueManager
+}
+
+// newGlassShard wraps a locked glass storage.  Every method takes the lock
+// for its own duration (the lock is not reentrant).
+func newGlassShard(l *lockedGlassStorage) *glassShard {
+	gs := l.glassStorage
+	s := &glassShard{gs: gs, postlist: gs.tables[glass.Postlist], termlist: gs.tables[glass.Termlist], position: gs.tables[glass.Position]}
+	s.lock = func() { l.rlock() }
+	s.unlock = func() { l.runlock() }
+	return s
+}
+
+func (s *glassShard) DocCount() uint32 { return s.gs.version.DocCount }
+
+func (s *glassShard) TotalLength() uint64 { return s.gs.version.TotalLen }
+
+// GetUsedDocIDRange is GlassDatabase::get_used_docid_range.
+func (s *glassShard) GetUsedDocIDRange() (uint32, uint32) {
+	last := s.gs.version.LastDocID
+	if last == s.gs.version.DocCount {
+		// Contiguous range starting at 1.
+		return 1, last
+	}
+	s.lock()
+	defer s.unlock()
+	first, l, err := glass.GetUsedDocIDRange(s.postlist)
+	if err != nil {
+		return 1, last
+	}
+	return first, l
+}
+
+func (s *glassShard) DocLengthLowerBound() uint32 { return s.gs.version.DocLenLB }
+func (s *glassShard) DocLengthUpperBound() uint32 { return s.gs.version.DocLenUB }
+
+// UniqueTermsLowerBound is GlassVersionFile::get_unique_terms_lower_bound.
+func (s *glassShard) UniqueTermsLowerBound() uint32 {
+	v := s.gs.version
+	if v.TotalLen == 0 {
+		return 0
+	}
+	return (v.DocLenLB-1)/v.WdfUB + 1
+}
+
+// UniqueTermsUpperBound is Database::Internal::get_unique_terms_upper_bound.
+func (s *glassShard) UniqueTermsUpperBound() uint32 { return s.gs.version.DocLenUB }
+
+// GetDoclength is GlassDatabase::get_doclength through the cached doclen
+// postlist (GlassPostListTable::get_doclength).
+func (s *glassShard) GetDoclength(did uint32) uint32 {
+	s.lock()
+	defer s.unlock()
+	if s.doclenPl == nil {
+		s.doclenPl = glass.OpenPostList(s.postlist, s.position, "")
+	}
+	l, ok := glass.GetDoclength(s.doclenPl, did)
+	if !ok {
+		return 0
+	}
+	return l
+}
+
+// GetUniqueTerms is GlassDatabase::get_unique_terms.
+func (s *glassShard) GetUniqueTerms(did uint32) uint32 {
+	s.lock()
+	defer s.unlock()
+	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
+	if err != nil || tl.NotPresent() {
+		return 0
+	}
+	return tl.GetUniqueTerms()
+}
+
+// GetWdfdocmax is GlassDatabase::get_wdfdocmax: the largest wdf in the
+// document's term list.
+func (s *glassShard) GetWdfdocmax(did uint32) uint32 {
+	s.lock()
+	defer s.unlock()
+	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
+	if err != nil || tl.NotPresent() {
+		return 0
+	}
+	var maxWdf uint32
+	for {
+		atEnd, err := tl.Next()
+		if err != nil || atEnd {
+			break
+		}
+		if w := tl.GetWDF(); w > maxWdf {
+			maxWdf = w
+		}
+	}
+	return maxWdf
+}
+
+// GetFreqs is GlassDatabase::get_freqs.
+func (s *glassShard) GetFreqs(term string) (uint32, uint32) {
+	s.lock()
+	defer s.unlock()
+	f, err := glass.GetFreqs(s.postlist, term)
+	if err != nil {
+		return 0, 0
+	}
+	return f.TermFreq, f.CollFreq
+}
+
+// HasPositions is GlassDatabase::has_positions.
+func (s *glassShard) HasPositions() bool { return !s.position.Empty() }
+
+// OpenLeafPostList is GlassDatabase::open_leaf_postlist.
+func (s *glassShard) OpenLeafPostList(term string, needReadPos bool) *matcher.LeafPostList {
+	s.lock()
+	defer s.unlock()
+	if term == "" {
+		doccount := s.gs.version.DocCount
+		if doccount == 0 {
+			return nil
+		}
+		// GlassAllDocsPostList(db, doccount).  (ContiguousAllDocsPostList,
+		// used when every docid is in use, is not ported yet.)
+		pl := glass.OpenPostList(s.postlist, s.position, "")
+		pl.SetAllDocs(doccount)
+		return matcher.NewLeafPostList(pl, "")
+	}
+	pl := glass.OpenPostList(s.postlist, s.position, term)
+	if pl.GetTermfreq() == 0 {
+		return nil
+	}
+	return matcher.NewLeafPostList(pl, term)
+}
+
+// OpenAllTerms is GlassDatabase::open_allterms(prefix).
+func (s *glassShard) OpenAllTerms(prefix string) matcher.TermListIter {
+	return &glassTerms{list: glass.NewAllTermsList(s.postlist, prefix), lock: s.lock, unlock: s.unlock}
+}
+
+// OpenValueList is GlassDatabase::open_value_list(slot).
+func (s *glassShard) OpenValueList(slot uint32) matcher.ValueListIter {
+	return &glassValues{list: glass.NewValueList(s.postlist, slot), lock: s.lock, unlock: s.unlock}
+}
+
+func (s *glassShard) valueManager() *glass.ValueManager {
+	if s.vm == nil {
+		s.vm = glass.NewValueManager(s.postlist, s.termlist)
+	}
+	return s.vm
+}
+
+// GetValueLowerBound is GlassDatabase::get_value_lower_bound.
+func (s *glassShard) GetValueLowerBound(slot uint32) string {
+	s.lock()
+	defer s.unlock()
+	v, _ := s.valueManager().GetValueLowerBound(slot)
+	return v
+}
+
+// GetValueUpperBound is GlassDatabase::get_value_upper_bound.
+func (s *glassShard) GetValueUpperBound(slot uint32) string {
+	s.lock()
+	defer s.unlock()
+	v, _ := s.valueManager().GetValueUpperBound(slot)
+	return v
+}
+
+// GetValueFreq is GlassDatabase::get_value_freq.
+func (s *glassShard) GetValueFreq(slot uint32) uint32 {
+	s.lock()
+	defer s.unlock()
+	f, _ := s.valueManager().GetValueFreq(slot)
+	return f
+}
+
+// OpenTermList is GlassDatabase::open_term_list(did).
+func (s *glassShard) OpenTermList(did uint32) matcher.DocTermListIter {
+	s.lock()
+	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
+	s.unlock()
+	if err != nil || tl.NotPresent() {
+		return nil
+	}
+	return &glassTerms{list: tl, lock: s.lock, unlock: s.unlock}
+}
+
+// glassTerms serialises access to a glass term iterator (the handle's read
+// lock is not reentrant, so it is taken per call).
+type glassTerms struct {
+	list interface {
+		Next() (bool, error)
+		SkipTo(string) (bool, error)
+		CurrentTerm() string
+	}
+	lock, unlock func()
+}
+
+func (g *glassTerms) Next() (bool, error) {
+	g.lock()
+	defer g.unlock()
+	return g.list.Next()
+}
+
+func (g *glassTerms) SkipTo(term string) (bool, error) {
+	g.lock()
+	defer g.unlock()
+	return g.list.SkipTo(term)
+}
+
+func (g *glassTerms) CurrentTerm() string { return g.list.CurrentTerm() }
+
+// glassValues serialises access to a glass value stream.
+type glassValues struct {
+	list         *glass.ValueList
+	lock, unlock func()
+}
+
+func (g *glassValues) Next() error {
+	g.lock()
+	defer g.unlock()
+	return g.list.Next()
+}
+
+func (g *glassValues) SkipTo(did uint32) error {
+	g.lock()
+	defer g.unlock()
+	return g.list.SkipTo(did)
+}
+
+func (g *glassValues) Check(did uint32) (bool, error) {
+	g.lock()
+	defer g.unlock()
+	return g.list.Check(did)
+}
+
+func (g *glassValues) AtEnd() bool      { return g.list.AtEnd() }
+func (g *glassValues) GetDocID() uint32 { return g.list.GetDocID() }
+func (g *glassValues) GetValue() string { return g.list.GetValue() }
+
+// toMatcherQuery converts the public query tree into the matcher's Query
+// (the parameters Xapian::Query::Internal's subclasses carry).
+func toMatcherQuery(n *queryNode) *matcher.Query {
+	q := &matcher.Query{}
+	switch n.op {
+	case opTerm:
+		// QueryTerm's wqf defaults to 1.
+		q.Op, q.Term, q.Pos, q.Wqf = matcher.QTerm, n.term, n.pos, 1
+	case OpAnd, OpOr, OpAndNot, OpXor, OpAndMaybe, OpFilter, OpSynonym, OpEliteSet:
+		q.Op = map[QueryOp]matcher.QueryOpK{OpAnd: matcher.QAnd, OpOr: matcher.QOr, OpAndNot: matcher.QAndNot,
+			OpXor: matcher.QXor, OpAndMaybe: matcher.QAndMaybe, OpFilter: matcher.QFilter,
+			OpSynonym: matcher.QSynonym, OpEliteSet: matcher.QEliteSet}[n.op]
+		if n.op == OpEliteSet {
+			q.SetSize = n.distance
+		}
+	case OpNear, OpPhrase:
+		// The parser stores the slop (window - 1); a NEAR/ADJ without a
+		// window is window 10.  QueryWindowed's window is the span in
+		// positions: n_subqueries + slop.
+		slop := n.distance
+		if slop == defaultPositionalWindow {
+			slop = 9
+		}
+		if n.op == OpNear {
+			q.Op = matcher.QNear
+		} else {
+			q.Op = matcher.QPhrase
+		}
+		q.Window = uint32(len(n.sub)) + slop
+	case OpScaleWeight:
+		q.Op, q.Scale = matcher.QScaleWeight, n.scale
+	case OpValueRange:
+		q.Op, q.Slot, q.Begin, q.End = matcher.QValueRange, uint32(n.slot), n.value, n.value2
+	case OpValueGe:
+		q.Op, q.Slot, q.Begin = matcher.QValueGE, uint32(n.slot), n.value
+	case OpValueLe:
+		q.Op, q.Slot, q.Begin = matcher.QValueLE, uint32(n.slot), n.value
+	case OpWildcard:
+		q.Op, q.Wqf = matcher.QWildcard, 1
+		q.Pattern = n.prefix + n.term
+		q.WildFlags = n.wildFlags
+		q.MaxExpansion = uint32(n.limit)
+		q.MaxType = matcher.WildLimitError
+		if n.limit > 0 {
+			q.MaxType = matcher.WildLimitMostFrequent
+		}
+		q.Combiner = matcher.QSynonym
+	case OpEditDistance:
+		q.Op, q.Wqf = matcher.QEditDistance, 1
+		q.Pattern = n.prefix + n.term
+		q.Threshold = float64(n.distance)
+		q.MaxExpansion = 0
+		q.MaxType = matcher.WildLimitError
+		q.Combiner = matcher.QSynonym
+	}
+	for _, s := range n.sub {
+		q.Sub = append(q.Sub, toMatcherQuery(s))
+	}
+	return q
+}
+
+// matchPorted runs the ported matcher for a local glass database.  It
+// returns ok=false when the request needs a feature the port does not have
+// yet (collapse key, match spies, non-default BM25 parameters, remote or
+// multi-database handles), so the caller can fall back.
+func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (*MSet, bool, error) {
+	if !portedMatcher || e.collapseSet || len(e.matchSpies) != 0 || e.topKPruning {
+		return nil, false, nil
+	}
+	if e.bm25K1 != 0 || e.bm25B != 0 || e.bm25MinNormlen != 0 {
+		return nil, false, nil
+	}
+	l, ok := e.db.st.(*lockedGlassStorage)
+	if !ok {
+		return nil, false, nil
+	}
+	// Enquire::Internal::get_mset: an empty query yields an empty MSet.
+	if e.query == nil {
+		return &MSet{db: e.db}, true, nil
+	}
+	shard := newGlassShard(l)
+	q := toMatcherQuery(e.query)
+	q.Prepare()
+	qlen := uint32(queryLength(e.query))
+	wt := matcher.DefaultBM25Weight()
+
+	// first = min(first, docs); maxitems = min(maxitems, docs - first);
+	// checkatleast = min(checkatleast, docs); checkatleast = max(checkatleast, first + maxitems).
+	docs := shard.DocCount()
+	f, m := uint64(first), uint64(maxItems)
+	if f > uint64(docs) {
+		f = uint64(docs)
+	}
+	if m > uint64(docs)-f {
+		m = uint64(docs) - f
+	}
+	maxItems = uint(m)
+	first = uint(f)
+	checkAtLeast := uint64(e.checkAtLeast)
+	if checkAtLeast > uint64(docs) {
+		checkAtLeast = uint64(docs)
+	}
+	if checkAtLeast < f+m {
+		checkAtLeast = f + m
+	}
+	sortBy := matcher.SortRel
+	var sortKey *uint32
+	sortValueReverse := false
+	if e.sortByValue {
+		sortBy = matcher.SortVal
+		slot := uint32(e.sortSlot)
+		sortKey = &slot
+		sortValueReverse = e.sortReverse
+	}
+	res, err := matcher.GetLocalMSet(uint32(first), uint32(maxItems), wt,
+		[]matcher.ShardDB{shard}, []uint32{1}, []*matcher.Query{q}, qlen, nil,
+		uint32(checkAtLeast), e.percentCutoff, e.weightCutoff, matcher.Ascending, sortKey, sortBy, sortValueReverse, nil)
+	if err != nil {
+		if err == matcher.ErrCollapseUnsupported {
+			return nil, false, nil
+		}
+		return nil, true, err
+	}
+	ms := &MSet{db: e.db,
+		matchesLower: uint(res.MatchesLowerBound), matchesEstimated: uint(res.GetMatchesEstimated()),
+		matchesUpper: uint(res.MatchesUpperBound), uncollapsed: uint(res.GetUncollapsedMatchesEstimated())}
+	for _, r := range res.Results {
+		ms.hits = append(ms.hits, Result{DocID: uint(r.GetDocID()), Weight: r.GetWeight(), Percent: r.GetPercent(), CollapseCount: uint(r.GetCollapseCount())})
+	}
+	return ms, true, nil
+}

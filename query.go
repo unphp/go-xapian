@@ -93,6 +93,9 @@ type queryNode struct {
 	// limit caps a wildcard expansion at the most frequent terms
 	// (Xapian::Query::WILDCARD_LIMIT_MOST_FREQUENT; used by FLAG_PARTIAL).
 	limit int
+	// wildFlags is Query::WILDCARD_PATTERN_MULTI | WILDCARD_PATTERN_SINGLE:
+	// which pattern characters are active for an OpWildcard node.
+	wildFlags uint32
 }
 
 // Close marks the query handle closed (no-op if already closed).

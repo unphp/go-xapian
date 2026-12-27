@@ -276,9 +276,24 @@ type weightIniter interface {
 }
 
 func (w *weightBase) initFreqs(stats *WeightStats, queryLength uint32, factor float64, termfreq, reltermfreq, collfreq uint32, shard ShardStats) {
-	w.prepareExtra(stats, queryLength, shard)
-	w.termFreq, w.relTermFreq, w.collectionFreq = termfreq, reltermfreq, collfreq
+	// Synonym case: the doclength is an upper bound on the wdf
+	// (SynonymPostList clamps the wdf to the doclength).
+	w.stats, w.shard = stats, shard
+	w.collectionSize = stats.CollectionSize
+	w.rsetSize = stats.RSetSize
+	w.averageLength = stats.AverageLength()
+	w.docLenUB = shard.DocLengthUpperBound
+	w.wdfUpperBound = shard.DocLengthUpperBound
+	w.docLenLB = shard.DocLengthLowerBound
+	w.uniqUB = shard.UniqueTermsUpperBound
+	w.uniqLB = shard.UniqueTermsLowerBound
+	w.totalLength = stats.TotalLength
+	w.dbDocLenUB = stats.DBDocLengthUpperBound
+	w.dbUniqLB = stats.DBUniqueTermsLower
+	w.dbUniqUB = stats.DBUniqueTermsUpper
+	w.queryLength = queryLength
 	w.wqf = 1
+	w.termFreq, w.relTermFreq, w.collectionFreq = termfreq, reltermfreq, collfreq
 }
 
 // openPostList is LocalSubMatch::open_post_list.

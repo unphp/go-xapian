@@ -114,8 +114,13 @@ func (l *LeafPostList) GetCollfreq() uint32 { return l.pl.GetCollfreq() }
 // GetDocID is GlassPostList::get_docid.
 func (l *LeafPostList) GetDocID() uint32 { return l.pl.GetDocID() }
 
-// GetWDF is GlassPostList::get_wdf.
-func (l *LeafPostList) GetWDF() uint32 { return l.pl.GetWDF() }
+// GetWDF is GlassPostList::get_wdf (1 for an all-documents list).
+func (l *LeafPostList) GetWDF() uint32 {
+	if l.pl.AllDocs() {
+		return 1
+	}
+	return l.pl.GetWDF()
+}
 
 // GetWDFUpperBound is GlassPostList::get_wdf_upper_bound.
 func (l *LeafPostList) GetWDFUpperBound() uint32 { return l.pl.GetWDFUpperBound() }

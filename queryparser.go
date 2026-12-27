@@ -534,15 +534,34 @@ func (t *qpTerm) asFuzzyQuery(st *qpState) *pq {
 func (t *qpTerm) asWildcardQuery(st *qpState) *pq {
 	var subs []*pq
 	for _, prefix := range t.field.prefixes {
-		subs = append(subs, mkWildcard(prefix, t.name))
+		subs = append(subs, mkWildcardLimit(prefix, t.name, 0, wildcardPatternFlags(st.flags, false)))
 	}
 	return qBranch(OpSynonym, subs, 0)
 }
 
-func mkWildcard(prefix, pattern string) *pq { return mkWildcardLimit(prefix, pattern, 0) }
+// wildcardPatternFlags is the Query::WILDCARD_PATTERN_* value the parser
+// passes: FLAG_WILDCARD_SINGLE → PATTERN_SINGLE, FLAG_WILDCARD_MULTI →
+// PATTERN_MULTI; a partial term is "word*" (Term::as_partial_query passes
+// the default, PATTERN_MULTI only).
+func wildcardPatternFlags(f QueryParserFlag, partial bool) uint32 {
+	var w uint32
+	if partial {
+		return 1 // matcher.WildPatternMulti
+	}
+	// FLAG_WILDCARD is currently equivalent to FLAG_WILDCARD_MULTI |
+	// FLAG_WILDCARD_SINGLE (Xapian::QueryParser flags).
+	if f&(FlagWildcard|FlagWildcardMulti) != 0 {
+		w |= 1
+	}
+	if f&(FlagWildcard|FlagWildcardSingle) != 0 {
+		w |= 2
+	}
+	return w
+}
 
-// mkWildcardLimit is mkWildcard with a most-frequent-terms expansion limit.
-func mkWildcardLimit(prefix, pattern string, limit int) *pq {
+// mkWildcardLimit is mkWildcard with a most-frequent-terms expansion limit
+// and the active pattern flags.
+func mkWildcardLimit(prefix, pattern string, limit int, wildFlags uint32) *pq {
 	if pattern == "" {
 		return qMatchAll()
 	}
@@ -566,7 +585,7 @@ func mkWildcardLimit(prefix, pattern string, limit int) *pq {
 	if matchAll {
 		return qMatchAll()
 	}
-	return &pq{&queryNode{op: OpWildcard, term: pattern, prefix: prefix, limit: limit}}
+	return &pq{&queryNode{op: OpWildcard, term: pattern, prefix: prefix, limit: limit, wildFlags: wildFlags}}
 }
 
 // asPartialQuery is Term::as_partial_query(): the partial terms as a synonym,
@@ -575,7 +594,7 @@ func (t *qpTerm) asPartialQuery(st *qpState) *pq {
 	var subqsPartial, subqsFull []*pq
 	for _, prefix := range t.field.prefixes {
 		// max_partial_expansion = 100, WILDCARD_LIMIT_MOST_FREQUENT.
-		subqsPartial = append(subqsPartial, mkWildcardLimit(prefix, t.name, 100))
+		subqsPartial = append(subqsPartial, mkWildcardLimit(prefix, t.name, 100, wildcardPatternFlags(st.flags, true)))
 		subqsFull = append(subqsFull, qTermNode(t.makeTerm(st, prefix), t.pos))
 	}
 	return qBranch(OpOr, []*pq{

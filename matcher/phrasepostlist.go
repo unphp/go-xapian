@@ -217,15 +217,16 @@ func (e *ExactPhrasePostList) Description() string {
 	return "(ExactPhrase " + e.Pl.Description() + ")"
 }
 
-// posHeap is NearPostList's poslists array used as a heap with Cmp (a
-// min-heap by current position, largest position on top of Heap::push with
-// std::greater on get_position, i.e. ordered so the smallest is first).
+// posHeap is NearPostList's poslists array used as a heap with Cmp
+// (operator()(a, b) = a->get_position() > b->get_position()): a binary heap
+// whose front is the position list with the smallest current position.
+// less(a, b) reports "a is ordered before b" (the heap's front candidate).
 type posHeap struct {
 	items []PositionList
 	n     int
 }
 
-func (h *posHeap) less(a, b PositionList) bool { return a.GetPosition() > b.GetPosition() }
+func (h *posHeap) less(a, b PositionList) bool { return a.GetPosition() < b.GetPosition() }
 
 // push is Heap::push(poslists, end, Cmp()).
 func (h *posHeap) push(x PositionList) {
