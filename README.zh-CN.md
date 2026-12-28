@@ -6,6 +6,7 @@
 
 - **模块路径**：`github.com/unphp/go-xapian`（与 cgo 版相同；调用方只需改 `replace` 指向本目录，import 与代码零改动）
 - **依赖**：仅 Go 标准库，零第三方包、零 C 工具链
+- **使用说明**：[USAGE.zh-CN.md](USAGE.zh-CN.md)（面向业务项目集成：逐方法说明、完整案例、运维与限制）
 - **许可证**：**GPL-3.0-or-later**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。本模块不含 cgo、不链接 libxapian，但它是 libxapian 2.2.1（GPL）算法的**逐行 Go 移植**，属于演绎作品，因此整体沿用 GPL；详见下文「许可」一节。
 
 

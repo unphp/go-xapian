@@ -5,6 +5,7 @@
 A **pure-Go, cgo-free reimplementation** of the [../cgo-xapian](../cgo-xapian) Xapian search-engine binding (the directory was named `go-xapian-pure` until 2026-12-27). The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
 
 - **Module path:** `github.com/unphp/go-xapian` (same as the cgo version; switch a consumer's `replace` directive to this directory and no import or call site changes)
+- **Usage guide (Chinese):** [USAGE.zh-CN.md](USAGE.zh-CN.md) — method-by-method integration guide with complete examples.
 - **Licence:** **GPL-3.0-or-later** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). This module uses no cgo and links no libxapian. Parts of it are **line-by-line Go ports** of libxapian 2.2.1 (the glass format and B-tree, the glass read cursors, the query parser, the matcher, the wire protocol, BM25 weighting, ESet, spelling, sortable serialisation — the list is in [NOTICE](NOTICE)); the self-contained on-disk format is an original implementation. The ports make the whole a derivative work, so it carries the GPL; see the Licence section below. Each source file's header says which of the two it is.
 
 
