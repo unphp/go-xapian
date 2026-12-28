@@ -21,11 +21,13 @@ func TestSpellingDictionaryAndSynonyms(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Pending changes are visible immediately.
+	// 未提交的更改立即可见。
 	got, err := db.GetSpellingSuggestion("appl")
 	if err != nil || got != "apple" {
 		t.Fatalf("suggestion(appl) = %q, %v; want apple", got, err)
 	}
 	// Exact matches suppress lower-frequency corrections.
+	// 精确匹配会抑制低频的纠正建议。
 	if got, _ := db.GetSpellingSuggestion("apple"); got != "" {
 		t.Fatalf("suggestion(apple) = %q; want no suggestion (exact word is more frequent)", got)
 	}
@@ -39,7 +41,7 @@ func TestSpellingDictionaryAndSynonyms(t *testing.T) {
 	if err := db.AddSynonym("car", "automobile"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddSynonym("car", "auto"); err != nil { // duplicate is a no-op
+	if err := db.AddSynonym("car", "auto"); err != nil { // duplicate is a no-op（中文：重复项不产生效果）
 		t.Fatal(err)
 	}
 	syns, err := db.Synonyms("car")
@@ -146,6 +148,7 @@ func TestTermGeneratorSpellingFlag(t *testing.T) {
 	}
 
 	// FLAG_SPELLING without a database is an error.
+	// 没有数据库时 FLAG_SPELLING 会报错。
 	tg2, _ := NewTermGenerator()
 	defer tg2.Close()
 	if err := tg2.SetFlags(TermGeneratorSpelling); err != nil {
@@ -170,6 +173,7 @@ func TestTermGeneratorCjkNgramFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Unigrams and bigrams must be present, including the full word's bigrams.
+	// 一元组和二元组都必须存在，包括完整词的二元组。
 	for _, term := range []string{"羽", "羽毛", "毛球", "球拍", "拍"} {
 		found := false
 		for tname, dt := range doc.terms {
@@ -222,6 +226,7 @@ func TestQueryParserSpellingCorrection(t *testing.T) {
 		t.Fatalf("corrected query = %q, want %q", got, "apple banana")
 	}
 	// Without the flag there is no correction.
+	// 没有该标志时不会给出纠正。
 	q2, err := qp.Parse("appl", FlagDefault)
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +300,8 @@ func TestQueryParserSynonyms(t *testing.T) {
 
 // TestSpellingSuggestionParity checks suggestions against values captured from
 // libxapian 2.2.1's Database::get_spelling_suggestion for the same dictionary.
+// TestSpellingSuggestionParity 将建议与从 libxapian 2.2.1 的
+// Database::get_spelling_suggestion 针对同一字典捕获的值进行核对。
 func TestSpellingSuggestionParity(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "spell-parity.db")
 	db, err := OpenWritable(dir)
@@ -340,6 +347,10 @@ func TestSpellingSuggestionParity(t *testing.T) {
 // Xapian only considers words sharing a spelling-table fragment.  For "lake",
 // "came" (higher frequency) shares no fragment and must not be suggested, while
 // "love" shares the bookend B+first+last and is suggested.
+// TestSpellingFragmentFilterParity 检查 n-gram 候选过滤本身：
+// Xapian 只考虑与目标词共享拼写表片段的词。对于 "lake"，
+// "came"（频率更高）不共享任何片段，因此不得被建议；而
+// "love" 共享首尾片段 bookend B+first+last，因此会被建议。
 func TestSpellingFragmentFilterParity(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "spell-frag.db")
 	db, err := OpenWritable(dir)

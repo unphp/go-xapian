@@ -8,18 +8,26 @@
 // that commit() flushes into the tables).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：backends/glass/glass_inverter.h 与
+// glass_inverter.cc（Inverter 类以及 Inverter::PostingChanges：commit()
+// 刷入表的倒排表、位置表和文档长度的待处理变更）。
 
 package glass
 
 import "sort"
 
 // DeletedPosting is DELETED_POSTING: a wdf marking a removed posting.
+// DeletedPosting 即 DELETED_POSTING：标记已删除倒排项的 wdf。
 const DeletedPosting = ^uint32(0)
 
 // PostingChanges is Inverter::PostingChanges: the changes to one term's
 // posting list.  tfDelta / cfDelta are unsigned and wrap, as in the native
 // code (UNSIGNED_OVERFLOW_OK); plChanges holds each changed document's new
 // wdf, or DeletedPosting when its posting is removed.
+// PostingChanges 即 Inverter::PostingChanges：一个词倒排表的变更。
+// tfDelta / cfDelta 与原生代码一样是无符号值并会回绕
+// （UNSIGNED_OVERFLOW_OK）；plChanges 保存每个变更文档的新 wdf，
+// 或其倒排项被移除时的 DeletedPosting。
 type PostingChanges struct {
 	tfDelta   int64
 	cfDelta   int64
@@ -39,6 +47,7 @@ func newPostingChangesUpdate(did, oldWdf, newWdf uint32) *PostingChanges {
 }
 
 // addPosting is PostingChanges::add_posting.
+// addPosting 即 PostingChanges::add_posting。
 func (p *PostingChanges) addPosting(did, wdf uint32) {
 	p.tfDelta++
 	p.cfDelta += int64(wdf)
@@ -46,6 +55,7 @@ func (p *PostingChanges) addPosting(did, wdf uint32) {
 }
 
 // removePosting is PostingChanges::remove_posting.
+// removePosting 即 PostingChanges::remove_posting。
 func (p *PostingChanges) removePosting(did, wdf uint32) {
 	p.tfDelta--
 	p.cfDelta -= int64(wdf)
@@ -53,12 +63,14 @@ func (p *PostingChanges) removePosting(did, wdf uint32) {
 }
 
 // updatePosting is PostingChanges::update_posting.
+// updatePosting 即 PostingChanges::update_posting。
 func (p *PostingChanges) updatePosting(did, oldWdf, newWdf uint32) {
 	p.cfDelta += int64(newWdf) - int64(oldWdf)
 	p.plChanges[did] = newWdf
 }
 
 // sortedDids returns the changed docids in ascending order (std::map order).
+// sortedDids 按升序返回变更的 docid（std::map 顺序）。
 func (p *PostingChanges) sortedDids() []uint32 {
 	dids := make([]uint32, 0, len(p.plChanges))
 	for did := range p.plChanges {
@@ -69,19 +81,26 @@ func (p *PostingChanges) sortedDids() []uint32 {
 }
 
 // Inverter is class Inverter.
+// Inverter 即 Inverter 类。
 type Inverter struct {
 	// postlistChanges is postlist_changes (a std::map, iterated in term
 	// order by sortedTerms).
+	// postlistChanges 即 postlist_changes（一个 std::map，由 sortedTerms
+	// 按词序迭代）。
 	postlistChanges map[string]*PostingChanges
 	// hasPositionsCache is has_positions_cache (-1 unknown, 0 no, 1 yes).
+	// hasPositionsCache 即 has_positions_cache（-1 未知，0 否，1 是）。
 	hasPositionsCache int
 	// posChanges is pos_changes: term → docid → packed position list.
+	// posChanges 即 pos_changes：term → docid → 打包的位置列表。
 	posChanges map[string]map[uint32]string
 	// DoclenChanges is doclen_changes (public in the native class).
+	// DoclenChanges 即 doclen_changes（原生类中为 public）。
 	DoclenChanges map[uint32]uint32
 }
 
 // NewInverter returns an empty inverter.
+// NewInverter 返回一个空的 Inverter。
 func NewInverter() *Inverter {
 	return &Inverter{
 		postlistChanges:   map[string]*PostingChanges{},
@@ -92,6 +111,7 @@ func NewInverter() *Inverter {
 }
 
 // AddPosting is Inverter::add_posting.
+// AddPosting 即 Inverter::add_posting。
 func (inv *Inverter) AddPosting(did uint32, term string, wdf uint32) {
 	if c, ok := inv.postlistChanges[term]; ok {
 		c.addPosting(did, wdf)
@@ -101,6 +121,7 @@ func (inv *Inverter) AddPosting(did uint32, term string, wdf uint32) {
 }
 
 // RemovePosting is Inverter::remove_posting.
+// RemovePosting 即 Inverter::remove_posting。
 func (inv *Inverter) RemovePosting(did uint32, term string, wdf uint32) {
 	if c, ok := inv.postlistChanges[term]; ok {
 		c.removePosting(did, wdf)
@@ -110,6 +131,7 @@ func (inv *Inverter) RemovePosting(did uint32, term string, wdf uint32) {
 }
 
 // UpdatePosting is Inverter::update_posting.
+// UpdatePosting 即 Inverter::update_posting。
 func (inv *Inverter) UpdatePosting(did uint32, term string, oldWdf, newWdf uint32) {
 	if c, ok := inv.postlistChanges[term]; ok {
 		c.updatePosting(did, oldWdf, newWdf)
@@ -120,6 +142,8 @@ func (inv *Inverter) UpdatePosting(did uint32, term string, oldWdf, newWdf uint3
 
 // storePositions is Inverter::store_positions.  positionTable is nil when
 // modifying is false (a freshly added document needs no comparison).
+// storePositions 即 Inverter::store_positions。modifying 为 false 时
+// positionTable 为 nil（新添加的文档无需比较）。
 func (inv *Inverter) storePositions(positionTable plTable, did uint32, term string, posvec []uint32, modifying bool) error {
 	s := EncodePositions(posvec)
 	if modifying && inv.hasPositionsCache != 0 {
@@ -150,6 +174,8 @@ func (inv *Inverter) storePositions(positionTable plTable, did uint32, term stri
 
 // SetPositionlist is Inverter::set_positionlist(position_table, did, term,
 // term_it, modifying): the term's positions (empty = none).
+// SetPositionlist 即 Inverter::set_positionlist(position_table, did, term,
+// term_it, modifying)：该词的位置（空表示没有）。
 func (inv *Inverter) SetPositionlist(positionTable plTable, did uint32, term string, posvec []uint32, modifying bool) error {
 	if len(posvec) != 0 {
 		return inv.storePositions(positionTable, did, term, posvec, modifying)
@@ -161,6 +187,7 @@ func (inv *Inverter) SetPositionlist(positionTable plTable, did uint32, term str
 }
 
 // setPositionlist is Inverter::set_positionlist(did, term, s).
+// setPositionlist 即 Inverter::set_positionlist(did, term, s)。
 func (inv *Inverter) setPositionlist(did uint32, term string, s []byte) {
 	if len(s) == 0 {
 		inv.hasPositionsCache = -1
@@ -176,11 +203,13 @@ func (inv *Inverter) setPositionlist(did uint32, term string, s []byte) {
 }
 
 // DeletePositionlist is Inverter::delete_positionlist.
+// DeletePositionlist 即 Inverter::delete_positionlist。
 func (inv *Inverter) DeletePositionlist(did uint32, term string) {
 	inv.setPositionlist(did, term, nil)
 }
 
 // GetPositionlist is Inverter::get_positionlist.
+// GetPositionlist 即 Inverter::get_positionlist。
 func (inv *Inverter) GetPositionlist(did uint32, term string) (string, bool) {
 	if m, ok := inv.posChanges[term]; ok {
 		if s, ok := m[did]; ok {
@@ -191,6 +220,7 @@ func (inv *Inverter) GetPositionlist(did uint32, term string) (string, bool) {
 }
 
 // HasPositions is Inverter::has_positions.
+// HasPositions 即 Inverter::has_positions。
 func (inv *Inverter) HasPositions(positionTable *Writer) (bool, error) {
 	if inv.hasPositionsCache < 0 {
 		changes := 0
@@ -212,6 +242,7 @@ func (inv *Inverter) HasPositions(positionTable *Writer) (bool, error) {
 }
 
 // Clear is Inverter::clear.
+// Clear 即 Inverter::clear。
 func (inv *Inverter) Clear() {
 	inv.DoclenChanges = map[uint32]uint32{}
 	inv.postlistChanges = map[string]*PostingChanges{}
@@ -220,17 +251,20 @@ func (inv *Inverter) Clear() {
 }
 
 // SetDoclength is Inverter::set_doclength.
+// SetDoclength 即 Inverter::set_doclength。
 func (inv *Inverter) SetDoclength(did, doclen uint32, add bool) {
-	_ = add // the native assertion only
+	_ = add // the native assertion only（中文：仅对应原生代码中的断言）
 	inv.DoclenChanges[did] = doclen
 }
 
 // DeleteDoclength is Inverter::delete_doclength.
+// DeleteDoclength 即 Inverter::delete_doclength。
 func (inv *Inverter) DeleteDoclength(did uint32) {
 	inv.DoclenChanges[did] = DeletedPosting
 }
 
 // GetDoclength is Inverter::get_doclength.
+// GetDoclength 即 Inverter::get_doclength。
 func (inv *Inverter) GetDoclength(did uint32) (uint32, bool) {
 	l, ok := inv.DoclenChanges[did]
 	if !ok {
@@ -238,12 +272,14 @@ func (inv *Inverter) GetDoclength(did uint32) (uint32, bool) {
 	}
 	if l == DeletedPosting {
 		// Xapian::DocNotFoundError
+		// Xapian::DocNotFoundError（文档未找到错误）。
 		return 0, false
 	}
 	return l, true
 }
 
 // FlushDoclengths is Inverter::flush_doclengths.
+// FlushDoclengths 即 Inverter::flush_doclengths。
 func (inv *Inverter) FlushDoclengths(table plTable) error {
 	if err := mergeDoclenChanges(table, inv.DoclenChanges); err != nil {
 		return err
@@ -253,6 +289,7 @@ func (inv *Inverter) FlushDoclengths(table plTable) error {
 }
 
 // FlushPostList is Inverter::flush_post_list.
+// FlushPostList 即 Inverter::flush_post_list。
 func (inv *Inverter) FlushPostList(table plTable, term string) error {
 	c, ok := inv.postlistChanges[term]
 	if !ok {
@@ -266,6 +303,7 @@ func (inv *Inverter) FlushPostList(table plTable, term string) error {
 }
 
 // sortedTerms returns the changed terms in ascending order.
+// sortedTerms 按升序返回变更的词。
 func (inv *Inverter) sortedTerms() []string {
 	terms := make([]string, 0, len(inv.postlistChanges))
 	for t := range inv.postlistChanges {
@@ -276,6 +314,7 @@ func (inv *Inverter) sortedTerms() []string {
 }
 
 // FlushAllPostLists is Inverter::flush_all_post_lists.
+// FlushAllPostLists 即 Inverter::flush_all_post_lists。
 func (inv *Inverter) FlushAllPostLists(table plTable) error {
 	for _, term := range inv.sortedTerms() {
 		if err := mergeChanges(table, term, inv.postlistChanges[term]); err != nil {
@@ -288,6 +327,8 @@ func (inv *Inverter) FlushAllPostLists(table plTable) error {
 
 // FlushPostLists is Inverter::flush_post_lists(pfx): flush the changed terms
 // with the given prefix.
+// FlushPostLists 即 Inverter::flush_post_lists(pfx)：刷入具有给定前缀的
+// 变更词。
 func (inv *Inverter) FlushPostLists(table plTable, pfx string) error {
 	if pfx == "" {
 		return inv.FlushAllPostLists(table)
@@ -304,6 +345,7 @@ func (inv *Inverter) FlushPostLists(table plTable, pfx string) error {
 }
 
 // Flush is Inverter::flush.
+// Flush 即 Inverter::flush。
 func (inv *Inverter) Flush(table plTable) error {
 	if err := inv.FlushDoclengths(table); err != nil {
 		return err
@@ -312,6 +354,7 @@ func (inv *Inverter) Flush(table plTable) error {
 }
 
 // FlushPosLists is Inverter::flush_pos_lists.
+// FlushPosLists 即 Inverter::flush_pos_lists。
 func (inv *Inverter) FlushPosLists(table plTable) error {
 	terms := make([]string, 0, len(inv.posChanges))
 	for term := range inv.posChanges {
@@ -320,6 +363,7 @@ func (inv *Inverter) FlushPosLists(table plTable) error {
 	sort.Strings(terms)
 	for _, term := range terms {
 		// std::map order: term, then docid.
+		// std::map 顺序：先按词，再按 docid。
 		dids := make([]uint32, 0, len(inv.posChanges[term]))
 		for did := range inv.posChanges[term] {
 			dids = append(dids, did)
@@ -342,6 +386,7 @@ func (inv *Inverter) FlushPosLists(table plTable) error {
 }
 
 // GetDeltas is Inverter::get_deltas.
+// GetDeltas 即 Inverter::get_deltas。
 func (inv *Inverter) GetDeltas(term string) (tfDelta, cfDelta int64, ok bool) {
 	c, ok := inv.postlistChanges[term]
 	if !ok {

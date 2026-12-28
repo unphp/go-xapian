@@ -4,6 +4,8 @@
 // Ported from xapian-core 2.2.1: net/remoteconnection.cc, api/remotedatabase.cc, net/tcpclient.cc.
 // remote protocol client
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：net/remoteconnection.cc、api/remotedatabase.cc、net/tcpclient.cc。
+// 远程协议客户端
 
 package xapian
 
@@ -11,6 +13,9 @@ package xapian
 // to a native xapian-tcpsrv / xapian-progsrv (or to ServeXapianWire).  Queries
 // are evaluated by the server through MSG_QUERY, exactly like Xapian's own
 // RemoteDatabase, so the client only transfers the result page.
+// Xapian 远程协议的客户端：一个与原生 xapian-tcpsrv / xapian-progsrv
+// （或 ServeXapianWire）通信的存储实现。查询由服务器通过 MSG_QUERY 求值，
+// 与 Xapian 自带的 RemoteDatabase 完全一样，因此客户端只需传输结果页。
 
 import (
 	"errors"
@@ -24,6 +29,8 @@ import (
 
 // remoteMSetProvider is implemented by storages that evaluate a whole query
 // remotely and return only the requested page of results.
+// remoteMSetProvider 由这样的存储实现：它在远程求值整个查询，
+// 只返回所请求的结果页。
 type remoteMSetProvider interface {
 	RemoteMSet(node *queryNode, first, maxItems uint, rset []uint32,
 		sortByValue bool, slot ValueSlot, reverse bool, opts remoteMSetOptions) (remoteMSetReply, error)
@@ -31,6 +38,8 @@ type remoteMSetProvider interface {
 
 // remoteMSetOptions carries Xapian::Enquire result-shaping settings over
 // the wire (collapse key, cutoffs, check_at_least).
+// remoteMSetOptions 通过线路传递 Xapian::Enquire 的结果整形设置
+// （折叠键、截断阈值、check_at_least）。
 type remoteMSetOptions struct {
 	collapseKey   ValueSlot
 	collapseMax   uint
@@ -40,6 +49,7 @@ type remoteMSetOptions struct {
 }
 
 // remoteMSetReply is the server-side result of one MSG_QUERY exchange.
+// remoteMSetReply 是一次 MSG_QUERY 交换的服务器端结果。
 type remoteMSetReply struct {
 	hits                    []Result
 	lower, estimated, upper uint
@@ -49,6 +59,7 @@ type remoteMSetReply struct {
 }
 
 // wireRemoteStorage speaks Xapian's remote protocol as a client.
+// wireRemoteStorage 作为客户端使用 Xapian 的远程协议。
 type wireRemoteStorage struct {
 	conn     *wireConn
 	closer   io.Closer
@@ -57,6 +68,7 @@ type wireRemoteStorage struct {
 	mu sync.Mutex
 
 	// Database statistics from the latest REPLY_UPDATE.
+	// 来自最近一次 REPLY_UPDATE 的数据库统计信息。
 	docCount    uint32
 	lastDocID   uint32
 	totalLength uint64
@@ -64,6 +76,7 @@ type wireRemoteStorage struct {
 	uuid        string
 
 	// Cached reads (invalidated after writes and reopen).
+	// 缓存的读取结果（在写入和重新打开后失效）。
 	termInfo   map[string]termInfo
 	allTerms   []string
 	postings   map[string][]posting
@@ -76,11 +89,15 @@ var _ remoteMSetProvider = (*wireRemoteStorage)(nil)
 
 // ErrRemoteUnsupported is returned for operations the Xapian remote protocol
 // has no message for.
+// 对于 Xapian 远程协议没有对应消息的操作，返回 ErrRemoteUnsupported。
 var ErrRemoteUnsupported = errors.New("xapian: operation not supported over the remote protocol")
 
 // OpenRemoteXapian opens a native Xapian remote server (xapian-tcpsrv) at
 // host:port, or a ServeXapianWire endpoint, using Xapian's own wire protocol.
 // The database is read-only; use OpenRemoteXapianWritable for write access.
+// OpenRemoteXapian 使用 Xapian 自己的线路协议，在 host:port 打开原生
+// Xapian 远程服务器（xapian-tcpsrv）或 ServeXapianWire 端点。数据库为
+// 只读；需要写权限请使用 OpenRemoteXapianWritable。
 func OpenRemoteXapian(host string, port int, opts ...RemoteOption) (*Database, error) {
 	cfg := remoteConfigWith(opts)
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), cfg.timeoutOrNoLimit())
@@ -92,6 +109,8 @@ func OpenRemoteXapian(host string, port int, opts ...RemoteOption) (*Database, e
 
 // OpenRemoteXapianWritable is OpenRemoteXapian with write access
 // (Xapian::Remote::open_writable).  The server must hold a writable database.
+// OpenRemoteXapianWritable 是带写权限的 OpenRemoteXapian
+// （Xapian::Remote::open_writable）。服务器必须持有可写数据库。
 func OpenRemoteXapianWritable(host string, port int, opts ...RemoteOption) (*Database, error) {
 	cfg := remoteConfigWith(opts)
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), cfg.timeoutOrNoLimit())
@@ -103,6 +122,8 @@ func OpenRemoteXapianWritable(host string, port int, opts ...RemoteOption) (*Dat
 
 // OpenRemoteXapianProg runs program (an xapian-progsrv style server speaking
 // on stdin/stdout) and opens its database.
+// OpenRemoteXapianProg 运行 program（通过 stdin/stdout 通信的
+// xapian-progsrv 风格服务器）并打开其数据库。
 func OpenRemoteXapianProg(program string, args []string, opts ...RemoteOption) (*Database, error) {
 	cmd := exec.Command(program, args...)
 	cmd.Stderr = os.Stderr
@@ -125,6 +146,7 @@ func OpenRemoteXapianProg(program string, args []string, opts ...RemoteOption) (
 }
 
 // progPipe adapts a child process's stdio to an io.ReadWriteCloser.
+// progPipe 将子进程的 stdio 适配为 io.ReadWriteCloser。
 type progPipe struct {
 	r    io.ReadCloser
 	w    io.WriteCloser
@@ -148,6 +170,7 @@ func dialXapianWire(rwc io.ReadWriteCloser, writable bool) (*Database, error) {
 		docLengths: map[uint32]uint32{},
 	}
 	// Handshake: the server greets us with REPLY_UPDATE.
+	// 握手：服务器以 REPLY_UPDATE 向我们问候。
 	typ, body, err := s.conn.readMessage()
 	if err != nil {
 		_ = rwc.Close()
@@ -168,6 +191,7 @@ func dialXapianWire(rwc io.ReadWriteCloser, writable bool) (*Database, error) {
 }
 
 // applyUpdate consumes a REPLY_UPDATE body.
+// applyUpdate 处理 REPLY_UPDATE 消息体。
 func (s *wireRemoteStorage) applyUpdate(typ byte, body []byte) error {
 	if typ != replyUpdate {
 		if typ == replyException {
@@ -184,8 +208,8 @@ func (s *wireRemoteStorage) applyUpdate(typ byte, body []byte) error {
 	}
 	s.docCount = uint32(r.uint())
 	s.lastDocID = s.docCount + uint32(r.uint())
-	r.uint() // doclen lower bound
-	r.uint() // doclen upper bound delta
+	r.uint() // doclen lower bound （中文：doclen 下界）
+	r.uint() // doclen upper bound delta （中文：doclen 上界增量）
 	s.hasPosition = r.boolean()
 	s.totalLength = r.uint()
 	s.uuid = string(r.rest())
@@ -197,6 +221,7 @@ func (s *wireRemoteStorage) applyUpdate(typ byte, body []byte) error {
 }
 
 // invalidate drops cached reads.
+// invalidate 丢弃缓存的读取结果。
 func (s *wireRemoteStorage) invalidate() {
 	s.termInfo = map[string]termInfo{}
 	s.allTerms = nil
@@ -205,6 +230,7 @@ func (s *wireRemoteStorage) invalidate() {
 }
 
 // roundTrip sends one message and waits for the expected reply type.
+// roundTrip 发送一条消息并等待预期类型的回复。
 func (s *wireRemoteStorage) roundTrip(msg byte, body []byte, expect byte) ([]byte, error) {
 	if err := s.conn.send(msg, body); err != nil {
 		return nil, newError("NetworkError", "send failed: %v", err)
@@ -223,6 +249,7 @@ func (s *wireRemoteStorage) roundTrip(msg byte, body []byte, expect byte) ([]byt
 }
 
 // ---------- storage ----------
+// ---------- 存储 ----------
 
 func (s *wireRemoteStorage) DocCount() uint32 { return s.docCount }
 
@@ -276,6 +303,7 @@ func (s *wireRemoteStorage) AllTerms() []string {
 }
 
 // PostingsNoPos: the wire POSTLIST never carries positions.
+// PostingsNoPos：线路上的 POSTLIST 从不携带位置。
 func (s *wireRemoteStorage) PostingsNoPos(term string) ([]posting, error) {
 	return s.Postings(term)
 }
@@ -347,11 +375,12 @@ func (s *wireRemoteStorage) GetDoc(docID uint32) (*docRecord, error) {
 		rec.Values[slot] = string(r.rest())
 	}
 	// Document length arrives with the termlist header.
+	// 文档长度随词表头消息一起到达。
 	tl, err := s.roundTrip(msgTermList, appendUintLast(nil, uint64(docID)), replyTermListHeader)
 	if err == nil {
 		r := &wireReader{b: tl}
 		rec.DocLen = uint32(r.uint())
-		if _, _, err := s.conn.readMessage(); err != nil { // REPLY_TERMLIST
+		if _, _, err := s.conn.readMessage(); err != nil { // REPLY_TERMLIST （中文：REPLY_TERMLIST 消息）
 			return nil, newError("NetworkError", "read failed: %v", err)
 		}
 	}
@@ -359,6 +388,7 @@ func (s *wireRemoteStorage) GetDoc(docID uint32) (*docRecord, error) {
 }
 
 // docLength fetches get_doclength(did).
+// docLength 获取 get_doclength(did)。
 func (s *wireRemoteStorage) docLength(docID uint32) (uint32, error) {
 	if l, ok := s.docLengths[docID]; ok {
 		return l, nil
@@ -373,6 +403,7 @@ func (s *wireRemoteStorage) docLength(docID uint32) (uint32, error) {
 }
 
 // DocLen implements docLenProvider.
+// DocLen 实现 docLenProvider。
 func (s *wireRemoteStorage) DocLen(docID uint32) uint32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -384,6 +415,7 @@ func (s *wireRemoteStorage) DocLen(docID uint32) uint32 {
 }
 
 // Positions returns the position list of term in docID.
+// Positions 返回 term 在 docID 中的位置列表。
 func (s *wireRemoteStorage) Positions(docID uint32, term string) ([]uint32, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -404,6 +436,7 @@ func (s *wireRemoteStorage) Positions(docID uint32, term string) ([]uint32, erro
 }
 
 // DocTerms implements docTermsProvider using MSG_TERMLIST.
+// DocTerms 使用 MSG_TERMLIST 实现 docTermsProvider。
 func (s *wireRemoteStorage) DocTerms(docID uint32) ([]termPosting, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -412,7 +445,7 @@ func (s *wireRemoteStorage) DocTerms(docID uint32) ([]termPosting, error) {
 		return nil, err
 	}
 	r := &wireReader{b: header}
-	_ = r.uint() // doclength
+	_ = r.uint() // doclength （中文：文档长度）
 	n := int(r.uintLast())
 	typ, body, err := s.conn.readMessage()
 	if err != nil {
@@ -425,6 +458,7 @@ func (s *wireRemoteStorage) DocTerms(docID uint32) ([]termPosting, error) {
 		return nil, newError("NetworkError", "Expected REPLY_TERMLIST, got %d", typ)
 	}
 	// Entries: front-coded term, wdf, termfreq.
+	// 条目：前缀编码的词项、wdf、termfreq。
 	r = &wireReader{b: body}
 	terms := make([]termPosting, 0, cappedCap(n, len(body)))
 	prev := ""
@@ -440,7 +474,7 @@ func (s *wireRemoteStorage) DocTerms(docID uint32) ([]termPosting, error) {
 		term := prev[:reuse] + string(r.b[r.i:r.i+addLen])
 		r.i += addLen
 		wdf := uint32(r.uint())
-		r.uint() // termfreq
+		r.uint() // termfreq （中文：词频）
 		terms = append(terms, termPosting{Term: term, Wdf: wdf})
 		prev = term
 	}
@@ -448,6 +482,7 @@ func (s *wireRemoteStorage) DocTerms(docID uint32) ([]termPosting, error) {
 }
 
 // ---------- writes ----------
+// ---------- 写入 ----------
 
 func (s *wireRemoteStorage) Add(doc *docRecord, terms []termPosting) (uint32, error) {
 	s.mu.Lock()
@@ -500,6 +535,8 @@ func (s *wireRemoteStorage) Commit() error {
 
 // Reopen implements reopener.
 // UUID returns the uuid received in the latest REPLY_UPDATE.
+// Reopen 实现 reopener。
+// UUID 返回最近一次 REPLY_UPDATE 中收到的 uuid。
 func (s *wireRemoteStorage) UUID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -507,6 +544,7 @@ func (s *wireRemoteStorage) UUID() string {
 }
 
 // Metadata fetches a metadata value with MSG_GETMETADATA.
+// Metadata 使用 MSG_GETMETADATA 获取元数据值。
 func (s *wireRemoteStorage) Metadata(key string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -538,6 +576,7 @@ func (s *wireRemoteStorage) Reopen() (bool, error) {
 func (s *wireRemoteStorage) Close() error { return s.closer.Close() }
 
 // ---------- spelling and synonyms ----------
+// ---------- 拼写和同义词 ----------
 
 func (s *wireRemoteStorage) AddSpelling(word string, freqinc uint32) error {
 	_, err := s.roundTrip(msgAddSpelling, append(appendUint(nil, uint64(freqinc)), word...), replyDone)
@@ -553,7 +592,7 @@ func (s *wireRemoteStorage) RemoveSpelling(word string, freqdec uint32) (uint32,
 }
 
 func (s *wireRemoteStorage) SpellingFreq(word string) uint32 {
-	return 0 // not exposed by the protocol
+	return 0 // not exposed by the protocol （中文：协议未暴露该信息）
 }
 
 func (s *wireRemoteStorage) Spellings() []spellingEntry { return nil }
@@ -602,37 +641,41 @@ func (s *wireRemoteStorage) SynonymKeys() []string {
 }
 
 // ---------- server-side query evaluation ----------
+// ---------- 服务端查询求值 ----------
 
 // RemoteMSet runs the query on the server via MSG_QUERY / MSG_GETMSET.
+// RemoteMSet 通过 MSG_QUERY / MSG_GETMSET 在服务器上运行查询。
 func (s *wireRemoteStorage) RemoteMSet(node *queryNode, first, maxItems uint, rset []uint32,
 	sortByValue bool, slot ValueSlot, reverse bool, opts remoteMSetOptions) (remoteMSetReply, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var body []byte
 	body = appendString(body, string(serialiseQuery(node)))
-	body = appendUint(body, uint64(queryLength(node))) // qlen
-	body = appendUint(body, uint64(opts.collapseMax))  // collapse_max
+	body = appendUint(body, uint64(queryLength(node))) // qlen （中文：查询长度 qlen）
+	body = appendUint(body, uint64(opts.collapseMax))  // collapse_max （中文：collapse_max）
 	if opts.collapseMax != 0 {
-		body = appendUint(body, uint64(opts.collapseKey)) // collapse_key
+		body = appendUint(body, uint64(opts.collapseKey)) // collapse_key （中文：collapse_key）
 	}
-	body = append(body, 1) // docid_order: Enquire::ASCENDING
-	sortBy := byte(0)      // REL
+	body = append(body, 1) // docid_order: Enquire::ASCENDING （中文：docid 顺序：Enquire::ASCENDING）
+	sortBy := byte(0)      // REL （中文：REL）
 	if sortByValue {
-		sortBy = 1 // VAL
+		sortBy = 1 // VAL （中文：VAL）
 	}
 	body = append(body, sortBy)
 	if sortBy != 0 {
 		body = appendUint(body, uint64(slot))
 	}
 	// Xapian's sort_value_forward: true = ascending, false = descending.
+	// Xapian 的 sort_value_forward：true 表示升序，false 表示降序。
 	body = appendBool(body, !reverse)
-	body = appendDouble(body, 0)                  // time_limit
-	body = append(body, byte(opts.percentCutoff)) // percent_threshold
-	body = appendDouble(body, opts.weightCutoff)  // weight_threshold
-	body = appendString(body, "bm25")             // weighting scheme name
+	body = appendDouble(body, 0)                  // time_limit （中文：time_limit）
+	body = append(body, byte(opts.percentCutoff)) // percent_threshold （中文：百分比阈值 percent_threshold）
+	body = appendDouble(body, opts.weightCutoff)  // weight_threshold （中文：权重阈值 weight_threshold）
+	body = appendString(body, "bm25")             // weighting scheme name （中文：权重方案名称）
 	body = appendString(body, string(serialiseBM25Defaults()))
 	body = appendString(body, string(serialiseRSet(rset)))
 	// No match spies are shipped.
+	// 不发送任何匹配 spy。
 
 	typ, statsBody, err := s.conn.exchange(msgQuery, body)
 	if err != nil {
@@ -652,9 +695,10 @@ func (s *wireRemoteStorage) RemoteMSet(node *queryNode, first, maxItems uint, rs
 	get = appendUint(get, uint64(first))
 	get = appendUint(get, uint64(maxItems))
 	// Like RemoteDatabase, ask the server to check at least the whole page.
-	get = appendUint(get, uint64(first)+uint64(maxItems)) // check_at_least
-	get = appendString(get, "")                           // no KeyMaker sorter
-	get = append(get, statsBody...)                       // total statistics back to the server
+	// 与 RemoteDatabase 一样，要求服务器至少检查整页。
+	get = appendUint(get, uint64(first)+uint64(maxItems)) // check_at_least （中文：check_at_least）
+	get = appendString(get, "")                           // no KeyMaker sorter （中文：没有 KeyMaker 排序器）
+	get = append(get, statsBody...)                       // total statistics back to the server （中文：把总计统计信息回传给服务器）
 	typ, results, err := s.conn.exchange(msgGetMSet, get)
 	if err != nil {
 		return remoteMSetReply{}, err
@@ -669,17 +713,19 @@ func (s *wireRemoteStorage) RemoteMSet(node *queryNode, first, maxItems uint, rs
 }
 
 // serialiseBM25Defaults encodes Xapian's default BM25Weight parameters.
+// serialiseBM25Defaults 编码 Xapian 的默认 BM25Weight 参数。
 func serialiseBM25Defaults() []byte {
 	var b []byte
-	b = appendDouble(b, 1) // k1
-	b = appendDouble(b, 0) // k2
-	b = appendDouble(b, 1) // k3
+	b = appendDouble(b, 1) // k1 （中文：k1）
+	b = appendDouble(b, 0) // k2 （中文：k2）
+	b = appendDouble(b, 1) // k3 （中文：k3）
 	b = appendDouble(b, 0.5)
-	b = appendDouble(b, 0.5) // min_normlen
+	b = appendDouble(b, 0.5) // min_normlen （中文：min_normlen）
 	return b
 }
 
 // queryLength counts the leaf terms of a query (Xapian::Query::get_length()).
+// queryLength 统计查询的叶子词项数（Xapian::Query::get_length()）。
 func queryLength(n *queryNode) int {
 	switch n.op {
 	case opTerm:
@@ -701,25 +747,26 @@ func queryLength(n *queryNode) int {
 }
 
 // parseWireMSet decodes MSet::Internal::serialise output.
+// parseWireMSet 解码 MSet::Internal::serialise 的输出。
 func parseWireMSet(body []byte, stats *wireStats) (remoteMSetReply, error) {
 	r := &wireReader{b: body}
 	var out remoteMSetReply
-	_ = r.double() // max_possible
+	_ = r.double() // max_possible （中文：max_possible）
 	out.maxAttained = r.double()
-	_ = r.double() // percent_scale * 100
-	_ = r.uint()   // first
+	_ = r.double() // percent_scale * 100 （中文：percent_scale * 100）
+	_ = r.uint()   // first （中文：first）
 	out.lower = uint(r.uint())
 	out.estimated = uint(r.uint())
 	out.upper = uint(r.uint())
 	r.uint()
 	out.uncollapsed = uint(r.uint())
-	r.uint() // uncollapsed bounds
+	r.uint() // uncollapsed bounds （中文：未折叠边界）
 	n := int(r.uint())
 	for i := 0; i < n && r.err == nil; i++ {
 		wt := r.double()
 		did := uint32(r.uint())
-		r.str() // sort key
-		r.str() // collapse key
+		r.str() // sort key （中文：排序键）
+		r.str() // collapse key （中文：折叠键）
 		cc := uint(r.uint())
 		out.hits = append(out.hits, Result{DocID: uint(did), Weight: wt, CollapseCount: cc, Percent: percentOf(wt, out.maxAttained)})
 	}
@@ -736,6 +783,7 @@ func parseWireMSet(body []byte, stats *wireStats) (remoteMSetReply, error) {
 }
 
 // exchange sends a message and reads the next reply (any type).
+// exchange 发送消息并读取下一条回复（任意类型）。
 func (c *wireConn) exchange(msg byte, body []byte) (byte, []byte, error) {
 	if err := c.send(msg, body); err != nil {
 		return 0, nil, newError("NetworkError", "send failed: %v", err)
@@ -749,6 +797,8 @@ func (c *wireConn) exchange(msg byte, body []byte) (byte, []byte, error) {
 
 // cappedCap bounds a capacity hint taken from an untrusted count by what
 // the received body could possibly contain.
+// cappedCap 根据收到的消息体可能包含的内容，限制来自不可信计数的
+// 容量提示。
 func cappedCap(n int, bodyLen int) int {
 	if n < 0 {
 		n = 0

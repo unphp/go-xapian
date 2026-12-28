@@ -11,6 +11,7 @@ import (
 
 // startWireServer serves db on a loopback TCP listener in the background and
 // returns its address.
+// startWireServer 在后台通过回环 TCP 监听器为 db 提供服务，并返回其地址。
 func startWireServer(t *testing.T, db *Database) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -65,6 +66,7 @@ func wireTestDB(t *testing.T) *Database {
 // TestXapianWireClientAgainstWireServer round-trips the Xapian wire protocol
 // between this package's own client and server, checking that a remote query
 // yields exactly the local result set (weights included).
+// TestXapianWireClientAgainstWireServer 在本包自己的客户端与服务端之间对 Xapian 线路协议做往返测试，检查远程查询产生的结果集与本地完全一致（包括权重）。
 func TestXapianWireClientAgainstWireServer(t *testing.T) {
 	local := wireTestDB(t)
 	addr := startWireServer(t, local)
@@ -79,6 +81,7 @@ func TestXapianWireClientAgainstWireServer(t *testing.T) {
 		t.Fatalf("remote doccount = %d, want 6", n)
 	}
 	// The same query evaluated locally and over the wire.
+	// 分别在本地和通过线路求值同一个查询。
 	for _, qs := range []string{"xapian", "xapian AND search", "xapian OR golang",
 		"xapian AND_NOT engine", "\"xapian search\"", "eng*"} {
 		qp, _ := NewQueryParser()
@@ -112,6 +115,7 @@ func TestXapianWireClientAgainstWireServer(t *testing.T) {
 	}
 
 	// Storage-level reads.
+	// 存储层读取。
 	if ti, ok := remote.st.TermInfo("xapian"); !ok || ti.DocFreq != 5 || ti.TotalWdf != 6 {
 		t.Fatalf("remote TermInfo(xapian) = %+v, %v", ti, ok)
 	}
@@ -162,6 +166,7 @@ func atoiPort(s string) int {
 }
 
 // TestXapianWireWritable exercises the write messages over the wire.
+// TestXapianWireWritable 通过线路练习写入消息。
 func TestXapianWireWritable(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "wire-w.db")
 	db, err := OpenWritable(dir)
@@ -191,6 +196,7 @@ func TestXapianWireWritable(t *testing.T) {
 		t.Fatalf("server doccount after remote add = %d", n)
 	}
 	// Reopen a second read-only handle to see the committed document.
+	// 重新打开第二个只读句柄以查看已提交的文档。
 	ro, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +209,7 @@ func TestXapianWireWritable(t *testing.T) {
 }
 
 // TestXapianWireReadOnlyRejectsWrites checks the server's read-only guard.
+// TestXapianWireReadOnlyRejectsWrites 检查服务端的只读保护。
 func TestXapianWireReadOnlyRejectsWrites(t *testing.T) {
 	local := wireTestDB(t)
 	addr := startWireServer(t, local)
@@ -216,6 +223,7 @@ func TestXapianWireReadOnlyRejectsWrites(t *testing.T) {
 // Reopen (after a writer committed) must not disturb another client that is
 // querying at the same time, and the reopening client must see the new
 // documents.  Run with -race.
+// TestWireServerPerConnectionHandles：在 TCP 服务端中，一个客户端在写者提交后执行 Reopen，不能干扰另一个正在同时查询的客户端，而且重新打开的客户端必须看到新文档。使用 -race 运行。
 func TestWireServerPerConnectionHandles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "live.glass")
 	w, err := OpenWritableGlass(dir)
@@ -252,6 +260,7 @@ func TestWireServerPerConnectionHandles(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		// Client b keeps querying while client a reopens.
+		// 客户端 b 在客户端 a 重新打开期间持续查询。
 		for {
 			select {
 			case <-stop:
@@ -307,6 +316,7 @@ func wireDoc(t *testing.T, i int) *Document {
 // TestWireServerUpdateCarriesUUIDAndMetadata: REPLY_UPDATE ends with the
 // database uuid (libxapian appends it) and MSG_GETMETADATA returns stored
 // metadata.
+// TestWireServerUpdateCarriesUUIDAndMetadata：REPLY_UPDATE 以数据库 uuid 结尾（libxapian 会追加它），并且 MSG_GETMETADATA 返回已存储的元数据。
 func TestWireServerUpdateCarriesUUIDAndMetadata(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "meta.glass")
 	w, err := OpenWritableGlass(dir)
@@ -345,6 +355,7 @@ func TestWireServerUpdateCarriesUUIDAndMetadata(t *testing.T) {
 
 // TestWireCollapseAndCutoffRoundTrip: collapsing and cutoffs produce the
 // same hits (and collapse counts) locally and over the wire.
+// TestWireCollapseAndCutoffRoundTrip：折叠和截断在本地与通过线路产生相同的命中（以及折叠计数）。
 func TestWireCollapseAndCutoffRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "collapse.glass")
 	w, err := OpenWritableGlass(dir)
@@ -420,6 +431,7 @@ func TestWireCollapseAndCutoffRoundTrip(t *testing.T) {
 // writable servers: every connection starts read-only, MSG_WRITEACCESS
 // upgrades only that connection's handle, and the on-disk lock makes a
 // second concurrent writer fail with DatabaseLockError.
+// TestWireServerWritableUpgrade 检查可写服务端符合 xapian-tcpsrv 的语义：每个连接开始时都是只读的，MSG_WRITEACCESS 只升级该连接的句柄，并且磁盘锁会让第二个并发写者以 DatabaseLockError 失败。
 func TestWireServerWritableUpgrade(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "rw.glass")
 	w, err := OpenWritableGlass(dir)
@@ -440,6 +452,7 @@ func TestWireServerWritableUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// ListenXapianWire takes over (and closes) the writable handle.
+	// ListenXapianWire 接管（并关闭）可写句柄。
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -448,6 +461,7 @@ func TestWireServerWritableUpgrade(t *testing.T) {
 	ln.Close()
 	go ListenXapianWire(server, addr)
 	// Wait for the listener.
+	// 等待监听器就绪。
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
@@ -481,6 +495,7 @@ func TestWireServerWritableUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A second writer is refused by the on-disk lock.
+	// 第二个写者会被磁盘锁拒绝。
 	if second, err := OpenRemoteXapianWritable(host, atoiPort(port)); err == nil {
 		second.Close()
 		t.Fatal("second concurrent writer accepted")
@@ -488,6 +503,7 @@ func TestWireServerWritableUpgrade(t *testing.T) {
 		t.Fatalf("second writer: %v, want DatabaseLockError", err)
 	}
 	// Other read-only connections see the write after Reopen.
+	// 其他只读连接在 Reopen 后能看到这次写入。
 	if changed, err := ro.Reopen(); err != nil || !changed {
 		t.Fatalf("read-only reopen: changed=%v err=%v", changed, err)
 	}

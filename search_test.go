@@ -39,6 +39,7 @@ func TestLevenshtein(t *testing.T) {
 
 func TestBM25Monotonic(t *testing.T) {
 	// Higher wdf should produce higher weight; higher doc length should lower it.
+	// wdf 越高权重应越高；文档长度越长权重应越低。
 	w1 := bm25Weight(1, 10, 1, 5, 5)
 	w2 := bm25Weight(1, 10, 3, 5, 5)
 	if !(w2 > w1 && w1 > 0) {

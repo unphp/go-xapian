@@ -19,6 +19,23 @@
 // Ported from xapian-core 2.2.1: bin/xapian-compact.cc.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+//
+// xapian-compact 命令把 glass 数据库压缩到一个全新的副本，类似 libxapian 的
+// xapian-compact：每张表都通过顺序插入重建，因此结果没有空闲块，也没有被
+// 取代的修订号，并且是 libxapian 像打开任何 glass 数据库一样可以打开的一个
+// 新修订号。
+//
+// 用法：
+//
+//	xapian-compact [-b BLOCKSIZE] [-f | -ff] [-k] [-s] SOURCE DEST
+//
+// BLOCKSIZE 是 2K 到 64K 之间的 2 的幂（默认使用源数据库的值）。
+// -f/-ff 以最大填充方式填满块（FULL/FULLER）；-k 保留源 UUID（仅当副本替换
+// 原库时才安全，因为副本通过 UUID 识别其主库）；-s 写出单文件数据库（只读，
+// 与 libxapian 相同）。若目标目录已存在则拒绝；单文件目标按 xapian-compact
+// 的行为创建或覆盖。
+//
+// 本文件移植自 xapian-core 2.2.1：bin/xapian-compact.cc。
 
 package main
 
@@ -65,6 +82,7 @@ func main() {
 
 // parseBlockSize accepts the forms xapian-compact takes: a plain number of
 // bytes, or a number followed by K or M.
+// parseBlockSize 接受 xapian-compact 所采用的写法：纯字节数，或后跟 K 或 M 的数字。
 func parseBlockSize(s string) (int, error) {
 	n, mult := 0, 1
 	for _, c := range s {

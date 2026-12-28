@@ -9,6 +9,8 @@ import (
 // TestOrPruningIsExact compares the pruned top-K evaluator against the
 // unpruned one on random OR/AND queries with random page sizes, including
 // many equal-weight ties and boolean (zero weight) terms.
+// TestOrPruningIsExact 在随机 OR/AND 查询和随机页大小上比较剪枝后的 top-K
+// 求值器与未剪枝求值器，包括大量等权重并列以及布尔（零权重）词项。
 func TestOrPruningIsExact(t *testing.T) {
 	db, err := OpenWritable(filepath.Join(t.TempDir(), "prune.db"))
 	if err != nil {
@@ -22,11 +24,14 @@ func TestOrPruningIsExact(t *testing.T) {
 	}
 	// Highly skewed frequencies so maxpart ordering matters.
 	// The exact reference is the plain evaluator (pruning is opt-in).
+	// 频率高度偏斜，使 maxpart 顺序变得重要。
+	// 精确参照是普通求值器（剪枝是选择性启用的）。
 	for i := 1; i <= 600; i++ {
 		doc, _ := NewDocument()
 		n := 1 + rnd.Intn(6)
 		for j := 0; j < n; j++ {
 			// Exponential-ish preference for the first terms.
+			// 对靠前的词项呈近似指数级偏好。
 			idx := int(rnd.Float64() * rnd.Float64() * float64(len(vocab)))
 			if err := doc.AddTerm(vocab[idx], uint32(1+rnd.Intn(3))); err != nil {
 				t.Fatal(err)

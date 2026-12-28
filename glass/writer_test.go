@@ -10,16 +10,19 @@ import (
 )
 
 // newEmptyTable creates a table file for an empty (fake root) table.
+// newEmptyTable 为空表（伪根）创建表文件。
 func newEmptyTable(t *testing.T, dir string, id int) RootInfo {
 	t.Helper()
 	root := RootInfo{BlockSize: DefaultBlockSize, FakeRoot: true, Sequential: true,
 		CompressMin: CompressMin}
 	// The table does not exist yet: the first writeAll creates it.
+	// 该表尚不存在：第一次 writeAll 会创建它。
 	os.Remove(filepath.Join(dir, TableFiles[id]+".glass"))
 	return root
 }
 
 // writeAll opens a writer, applies the sets and deletes and commits.
+// writeAll 打开写入器，应用设置与删除，然后提交。
 func writeAll(t *testing.T, dir string, id int, root RootInfo, rev uint32,
 	sets [][2][]byte, dels [][]byte) RootInfo {
 	t.Helper()
@@ -82,6 +85,7 @@ func TestWriterBuildsReadableTable(t *testing.T) {
 		want := map[string][]byte{}
 		for i := 0; i < n; i++ {
 			// A mix of short and long (compressed and multi-component) tags.
+			// 短标签和长标签（可压缩的和多组件的）混合。
 			var tag []byte
 			switch i % 3 {
 			case 0:
@@ -98,7 +102,7 @@ func TestWriterBuildsReadableTable(t *testing.T) {
 		rng.Shuffle(len(sets), func(a, b int) { sets[a], sets[b] = sets[b], sets[a] })
 		root = writeAll(t, dir, Postlist, root, 0, sets, nil)
 		got := readAll(t, dir, Postlist, root, 1)
-		if len(got) != n+1 { // + the null key of a non-fake root
+		if len(got) != n+1 { // + the null key of a non-fake root（中文：+ 非伪根的空键）
 			t.Fatalf("n=%d: %d entries, want %d", n, len(got), n+1)
 		}
 		for k, v := range want {
@@ -107,6 +111,7 @@ func TestWriterBuildsReadableTable(t *testing.T) {
 			}
 		}
 		// Second revision: delete half, replace the rest, add more.
+		// 第二个修订号：删除一半，替换其余部分，再新增一些。
 		var dels [][]byte
 		var sets2 [][2][]byte
 		for i := 0; i < n; i++ {
@@ -141,6 +146,8 @@ func TestWriterBuildsReadableTable(t *testing.T) {
 
 // TestWriterRevisesExistingTable opens the libxapian fixture for writing and
 // checks that revisions on top of it stay readable.
+// TestWriterRevisesExistingTable 以写模式打开 libxapian 的测试夹具，
+// 并检查在其之上产生的修订号仍可读。
 func TestWriterRevisesExistingTable(t *testing.T) {
 	src := fixtureDir
 	dir := t.TempDir()
@@ -181,10 +188,14 @@ func TestWriterRevisesExistingTable(t *testing.T) {
 // TestWriterInsertsBeforeFirstItem locks the leaf-search convention: a key
 // smaller than every key of the target leaf must be inserted before its
 // first item (find_in_leaf starts at DIR_START - D2).
+// TestWriterInsertsBeforeFirstItem 锁定叶子查找约定：
+// 比目标叶子中所有键都小的键必须插入到它的第一个项之前
+// （find_in_leaf 从 DIR_START - D2 开始）。
 func TestWriterInsertsBeforeFirstItem(t *testing.T) {
 	dir := t.TempDir()
 	root := RootInfo{BlockSize: DefaultBlockSize, FakeRoot: true, Sequential: true, CompressMin: CompressMin}
 	// Fill a leaf, then insert keys that sort before its current first key.
+	// 填满一个叶子，然后插入排序位置在其当前第一个键之前的键。
 	root = writeAll(t, dir, Postlist, root, 0, [][2][]byte{
 		{key(500), []byte("a")}, {key(501), []byte("b")}, {key(502), []byte("c")}}, nil)
 	root = writeAll(t, dir, Postlist, root, 1, [][2][]byte{
@@ -196,6 +207,8 @@ func TestWriterInsertsBeforeFirstItem(t *testing.T) {
 	}
 	// Verify the on-disk order is sorted within each leaf (readAll iterates
 	// the tree, so a mis-ordered leaf would yield a non-monotonic sequence).
+	// 验证磁盘上的顺序在每个叶子内是有序的（readAll 会遍历整棵树，
+	// 因此顺序错误的叶子会产生非单调的序列）。
 	tb, err := OpenTable(dir, Postlist, root, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +239,9 @@ func TestWriterInsertsBeforeFirstItem(t *testing.T) {
 // TestWriterRandomOperations stress-tests the writer with a pseudo-random
 // mix of inserts, replaces and deletes over many revisions, checking after
 // every revision that the tree is sorted and complete.
+// TestWriterRandomOperations 用伪随机的插入、替换和删除混合操作
+// 在多个修订号上对写入器进行压力测试，并在每个修订号之后检查树
+// 有序且完整。
 func TestWriterRandomOperations(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	dir := t.TempDir()
@@ -242,7 +258,7 @@ func TestWriterRandomOperations(t *testing.T) {
 			case 0, 1:
 				tag := []byte(fmt.Sprintf("v%d-%d", rev, rng.Intn(1000)))
 				if rng.Intn(4) == 0 {
-					tag = bytes.Repeat(tag, 2000) // multi-component
+					tag = bytes.Repeat(tag, 2000) // multi-component（中文：多组件）
 				}
 				if err := w.Set(k, tag); err != nil {
 					t.Fatal(err)
@@ -278,6 +294,9 @@ func TestWriterRandomOperations(t *testing.T) {
 // TestWriterMultipleCommitsOnOneHandle locks a data-loss bug: after a
 // Commit on the same Writer, later revisions must build on the blocks just
 // written (not on the previous revision's cached blocks).
+// TestWriterMultipleCommitsOnOneHandle 锁定一个数据丢失缺陷：
+// 在同一个 Writer 上执行 Commit 之后，后续修订号必须基于刚刚写入的块，
+// 而不是上一修订号缓存的块。
 func TestWriterMultipleCommitsOnOneHandle(t *testing.T) {
 	dir := t.TempDir()
 	root := RootInfo{BlockSize: 2048, FakeRoot: true, Sequential: true, CompressMin: CompressMin}
@@ -328,6 +347,12 @@ func TestWriterMultipleCommitsOnOneHandle(t *testing.T) {
 // 2 KB block size 1000 incompressible 400-byte tags build a two-level tree;
 // the old code pointed the separator at the lower half when the inserted item
 // went there, losing the upper leaves.
+// TestWriterBranchSplitSeparator 锁定一个分支分裂缺陷：
+// 在录入分隔键时，写游标必须位于上半部分，因为该键指向那个块
+// （libxapian 把 C[j] 留在新的上层块中）。
+// 在 2 KB 块大小下，1000 个不可压缩的 400 字节标签会构建一棵两层树；
+// 旧代码在插入项落入下半部分时把分隔符指向了下半部分，
+// 导致上层叶子丢失。
 func TestWriterBranchSplitSeparator(t *testing.T) {
 	const n = 1000
 	dir := t.TempDir()
@@ -363,7 +388,7 @@ func TestWriterBranchSplitSeparator(t *testing.T) {
 		t.Fatalf("test setup only reached level %d", ri.Level)
 	}
 	got := readAll(t, dir, Postlist, ri, 1)
-	if len(got) != n+1 { // + the null-key entry of a non-fake root
+	if len(got) != n+1 { // + the null-key entry of a non-fake root（中文：+ 非伪根的空键项）
 		t.Fatalf("read %d entries, want %d", len(got), n+1)
 	}
 	for k, v := range want {
@@ -375,6 +400,8 @@ func TestWriterBranchSplitSeparator(t *testing.T) {
 
 // TestEmptyCommitKeepsRoot locks the root-path ordering after a commit: an
 // unmodified commit must report the same roots as the previous revision.
+// TestEmptyCommitKeepsRoot 锁定提交后的根路径顺序：
+// 未修改的提交必须报告与上一修订号相同的根。
 func TestEmptyCommitKeepsRoot(t *testing.T) {
 	dir := t.TempDir()
 	root := RootInfo{BlockSize: 2048, FakeRoot: true, Sequential: true, CompressMin: 0}
@@ -397,6 +424,7 @@ func TestEmptyCommitKeepsRoot(t *testing.T) {
 	}
 	// An unmodified Commit is what an empty commit calls for each table; its
 	// Root() must not fall back to block 0.
+	// 空提交会对每个表调用未修改的 Commit；其 Root() 不得回退到 0 号块。
 	ri2, _, err := w.Commit(2)
 	if err != nil {
 		t.Fatal(err)
@@ -411,6 +439,9 @@ func TestEmptyCommitKeepsRoot(t *testing.T) {
 // level the loop must look at the block that is now the root, not at the old
 // root; collapsing twice from a stale block made a leaf the root and freed
 // the real root.
+// TestDeleteCollapsesRootPerStep 锁定一个根折叠缺陷：
+// 失去一层之后，循环必须查看现在成为根的那个块，而不是旧的根；
+// 从过期的块连续折叠两次会让叶子成为根，并释放真正的根。
 func TestDeleteCollapsesRootPerStep(t *testing.T) {
 	dir := t.TempDir()
 	root := RootInfo{BlockSize: 2048, FakeRoot: true, Sequential: true, CompressMin: 0}
@@ -420,6 +451,8 @@ func TestDeleteCollapsesRootPerStep(t *testing.T) {
 	}
 	// Enough incompressible 400-byte tags for a two-level tree whose root
 	// holds few children (just after the root split).
+	// 生成足够多不可压缩的 400 字节标签，使两层树的根只包含少数几个子节点
+	// （恰好在根分裂之后）。
 	var keys [][]byte
 	for i := 0; i < 1000; i++ {
 		k := []byte(fmt.Sprintf("k%05d", i))
@@ -441,6 +474,8 @@ func TestDeleteCollapsesRootPerStep(t *testing.T) {
 	}
 	// Delete keys from the front until the root has a single item; the
 	// collapse must then take the root's only child as the new root.
+	// 从最前面开始删除键，直到根只剩一个项；
+	// 此时折叠必须取根的唯一子节点作为新根。
 	deleted := 0
 	for _, k := range keys {
 		if err := w.Delete(k); err != nil {
@@ -459,6 +494,8 @@ func TestDeleteCollapsesRootPerStep(t *testing.T) {
 	// Collapsing several levels at once is legitimate when each new root
 	// also holds a single item; what must hold is that the new root is a
 	// real node of the remaining tree (level matches its block).
+	// 当每个新根也只有一个项时，一次性折叠多层是合法的；
+	// 必须满足的是：新根是剩余树中的真实节点（层级与其块相符）。
 	rp, err := w.readBlock(r.Root)
 	if err != nil {
 		t.Fatal(err)
@@ -470,6 +507,7 @@ func TestDeleteCollapsesRootPerStep(t *testing.T) {
 		t.Fatalf("root still holds a single item but level is %d", r.Level)
 	}
 	// Every remaining key must still be readable, and only those.
+	// 每个剩余的键都必须仍可读，且仅限这些键。
 	remaining := map[string]bool{}
 	for _, k := range keys[deleted:] {
 		remaining[string(k)] = true
@@ -501,6 +539,9 @@ func TestDeleteCollapsesRootPerStep(t *testing.T) {
 // TestDeleteTagSpanningLeaves locks a Delete bug: components of a tag can
 // span leaves, and the old code advanced the cursor inside one leaf only, so
 // a replaced long tag left stale trailing components behind.
+// TestDeleteTagSpanningLeaves 锁定一个删除缺陷：
+// 标签的各个组件可以跨越多个叶子，而旧代码只在单个叶子内推进游标，
+// 因此替换长标签后会留下过期的尾部组件。
 func TestDeleteTagSpanningLeaves(t *testing.T) {
 	dir := t.TempDir()
 	root := RootInfo{BlockSize: 2048, FakeRoot: true, Sequential: true, CompressMin: 0}
@@ -509,6 +550,7 @@ func TestDeleteTagSpanningLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A ~9 KB incompressible tag is ~5 components over several leaves.
+	// 一个约 9 KB 的不可压缩标签约拆成 5 个组件，跨越多个叶子。
 	long := make([]byte, 9000)
 	for i := range long {
 		long[i] = byte(i*31 + 7)
@@ -523,6 +565,7 @@ func TestDeleteTagSpanningLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Replace the long tag by a short one, delete and re-add, and read back.
+	// 用短标签替换长标签，删除再重新添加，然后读回。
 	if err := w.Set([]byte("big"), []byte("short")); err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +602,8 @@ func TestDeleteTagSpanningLeaves(t *testing.T) {
 
 // TestDeleteEdgeCases mirrors GlassTable::del: the empty key and over-long
 // keys are no-ops and never touch the item count.
+// TestDeleteEdgeCases 对照 GlassTable::del：空键和过长的键都是空操作，
+// 且从不改动项计数。
 func TestDeleteEdgeCases(t *testing.T) {
 	dir := t.TempDir()
 	root := RootInfo{BlockSize: 2048, FakeRoot: true, Sequential: true, CompressMin: 0}
@@ -582,6 +627,7 @@ func TestDeleteEdgeCases(t *testing.T) {
 		t.Fatal("entry lost by no-op delete")
 	}
 	// An over-long key never matches exactly.
+	// 过长的键永远不会精确匹配。
 	if _, ok, _ := w.Get(bytes.Repeat([]byte("x"), 300)); ok {
 		t.Fatal("over-long key reported as found")
 	}

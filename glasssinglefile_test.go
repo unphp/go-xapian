@@ -11,6 +11,8 @@ import (
 // TestGlassSingleFileRead builds a database, compacts it into a single-file
 // container and checks that the public read paths open it and produce the
 // same results as the directory database (weights included).
+// TestGlassSingleFileRead 构建数据库，将其压缩为单文件容器，
+// 并检查公共读取路径能打开它、产生与目录数据库相同的结果（包括权重）。
 func TestGlassSingleFileRead(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "glass")
 	db, err := CreateGlass(dir)
@@ -49,6 +51,7 @@ func TestGlassSingleFileRead(t *testing.T) {
 	db.Close()
 	// Metadata is written through the glass package (the public API exposes
 	// reading it only).
+	// 元数据通过 glass 包写入（公共 API 只暴露读取）。
 	gdb, err := glass.OpenWritable(dir, glass.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +125,8 @@ func TestGlassSingleFileRead(t *testing.T) {
 		// Every document's value must be readable (value chunks cover many
 		// documents; a lookup for a document after the chunk start must find
 		// the chunk too).
+		// 每个文档的 value 都必须可读（值块的覆盖范围包含多个文档；
+		// 查询块起始之后的文档时也必须找到该块）。
 		for i, want := range []string{"red", "blue", "green", "teal", "orange", "violet"} {
 			d, err := ro.GetDocument(uint(i + 1))
 			if err != nil {
@@ -163,6 +168,7 @@ func TestGlassSingleFileRead(t *testing.T) {
 			qp.Close()
 		}
 		// Positions are preserved, so a phrase query works.
+		// 位置被保留，因此短语查询可用。
 		qp, _ := NewQueryParser()
 		qp.SetDatabase(ro)
 		q, _ := qp.Parse(`"xapian search"`, FlagDefault|FlagPhrase)
@@ -180,6 +186,7 @@ func TestGlassSingleFileRead(t *testing.T) {
 	}
 
 	// A single-file database is read-only, as in libxapian.
+	// 单文件数据库是只读的，与 libxapian 一样。
 	if _, err := OpenWritable(single); !IsTypeError(err, "DatabaseLockError") {
 		t.Fatalf("OpenWritable on a single-file database = %v", err)
 	}
@@ -193,6 +200,8 @@ func TestGlassSingleFileRead(t *testing.T) {
 
 // TestGlassSingleFileReopen replaces the single-file database with a new
 // compaction and checks that Reopen picks it up.
+// TestGlassSingleFileReopen 用新的压缩结果替换单文件数据库，
+// 并检查 Reopen 能感知到它。
 func TestGlassSingleFileReopen(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "glass")
@@ -222,6 +231,7 @@ func TestGlassSingleFileReopen(t *testing.T) {
 		t.Fatalf("doccount = %d", n)
 	}
 	// Add a document to the directory database and compact over the file.
+	// 向目录数据库添加一个文档，并在该文件上重新压缩。
 	w, err := OpenWritableGlass(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +263,8 @@ func TestGlassSingleFileReopen(t *testing.T) {
 	}
 	// The old directory handle was left around by the first OpenGlass test
 	// above; make sure opening the source still works.
+	// 上面的第一个 OpenGlass 测试遗留了旧的目录句柄；
+	// 确认源数据库仍能打开。
 	if _, err := os.Stat(filepath.Join(dir, "iamglass")); err != nil {
 		t.Fatal(err)
 	}

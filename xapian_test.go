@@ -70,7 +70,7 @@ func TestIndexAndCount(t *testing.T) {
 
 func TestSimpleSearch(t *testing.T) {
 	db, path := seedDB(t)
-	db.Close() // re-open read-only like a typical search process would
+	db.Close() // re-open read-only like a typical search process would（中文：像典型搜索进程那样以只读方式重新打开）
 
 	rdb, err := Open(path)
 	if err != nil {
@@ -146,6 +146,7 @@ func TestBooleanQueryAndRanking(t *testing.T) {
 	qp.SetDatabase(rdb)
 
 	// AND semantics via explicit operator (FlagBoolean is part of FlagDefault).
+	// 通过显式运算符获得 AND 语义（FlagBoolean 属于 FlagDefault）。
 	qAnd, err := qp.Parse("xapian AND golang")
 	if err != nil {
 		t.Fatalf("Parse AND: %v", err)
@@ -164,6 +165,7 @@ func TestBooleanQueryAndRanking(t *testing.T) {
 	qAnd.Close()
 
 	// OR ranking: doc matching both terms should outweigh one matching a single term.
+	// OR 排序：同时匹配两个词的文档权重应高于仅匹配一个词的文档。
 	qOr, err := qp.Parse("xapian golang")
 	if err != nil {
 		t.Fatalf("Parse OR: %v", err)
@@ -332,6 +334,7 @@ func TestTermGeneratorAndPrefixes(t *testing.T) {
 		t.Fatalf("SetDocument: %v", err)
 	}
 	// No stemmer here: terms are lower-cased, prefixed per word.
+	// 这里没有词干器：词被转为小写，并逐词添加前缀。
 	if err := tg.IndexTextWithPrefix("Hello World", 1, "HW"); err != nil {
 		t.Fatalf("IndexTextWithPrefix: %v", err)
 	}
@@ -376,6 +379,9 @@ func TestTermGeneratorAndPrefixes(t *testing.T) {
 	// Verified against Xapian 2.2.1: QueryParser lower-cases query words by
 	// default while TermGenerator keeps the prefix's original case, so a
 	// prefixed term must be queried through a matching AddPrefix mapping.
+	// 已对照 Xapian 2.2.1 验证：QueryParser 默认将查询词转为小写，
+	// 而 TermGenerator 保留前缀的原始大小写，
+	// 因此带前缀的词必须通过匹配的 AddPrefix 映射来查询。
 	if err := qp.AddPrefix("hw", "HW"); err != nil {
 		t.Fatalf("AddPrefix: %v", err)
 	}
@@ -434,6 +440,9 @@ func TestStemmerIndexing(t *testing.T) {
 	// Observed on Xapian 2.2.1: Stem("english") leaves "running"/"shoes"
 	// intact (light stemming), and this query side runs without a stemmer,
 	// so assert on the lower-cased literal terms an unstemmed searcher sees.
+	// 在 Xapian 2.2.1 上观察到：Stem("english") 会保留 "running"/"shoes" 不变
+	// （轻量词干化），而查询侧不运行词干器，
+	// 因此对未做词干化的搜索器所见的小写字面词进行断言。
 	q, err := qp.Parse("running AND shoes", FlagDefault|FlagBoolean)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -484,6 +493,7 @@ func TestReplaceDocumentByTermUpsert(t *testing.T) {
 	got.Close()
 
 	// delete by the same unique term must work too.
+	// 通过同一个唯一词进行删除也必须有效。
 	if err := db.DeleteDocumentByTerm("id_7"); err != nil {
 		t.Fatalf("DeleteDocumentByTerm: %v", err)
 	}
@@ -548,7 +558,7 @@ func TestDocumentValueReaders(t *testing.T) {
 	if v1 != "plain-text-value" {
 		t.Fatalf("slot 1 = %q", v1)
 	}
-	v2, err := gotDoc.Value(2) // unset slot → empty, no error (2.x semantics)
+	v2, err := gotDoc.Value(2) // unset slot → empty, no error (2.x semantics)（中文：未设置的槽 → 空，且不报错（2.x 语义））
 	if err != nil || v2 != "" {
 		t.Fatalf("unset slot 2 = (%q, %v), want (\"\", nil)", v2, err)
 	}
@@ -570,6 +580,7 @@ func TestQueryCombineSortByValueAndEstimated(t *testing.T) {
 	defer tg.Close()
 	tg.SetStemmer(stem)
 	// doc data = 10/20/30, value slot 1 = sortable sale_num 10/50/30
+	// 文档数据 = 10/20/30，value 槽 1 = 可排序的 sale_num 10/50/30
 	for _, spec := range []struct {
 		id, word string
 		sale     float64
@@ -612,7 +623,7 @@ func TestQueryCombineSortByValueAndEstimated(t *testing.T) {
 	enq, _ := NewEnquire(db)
 	defer enq.Close()
 	enq.SetQuery(q)
-	if err := enq.SetSortByValue(1, true); err != nil { // descending sale_num
+	if err := enq.SetSortByValue(1, true); err != nil { // descending sale_num（中文：按 sale_num 降序）
 		t.Fatalf("SetSortByValue: %v", err)
 	}
 	ms, err := enq.GetMSet(0, 10)

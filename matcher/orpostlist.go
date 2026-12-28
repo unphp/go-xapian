@@ -6,6 +6,9 @@
 // weighted OR of two lists which decays to AndMaybePostList or AndPostList
 // as the weight threshold rises) and matcher/xorpostlist.{h,cc} (XorPostList:
 // documents matched by an odd number of children).
+// 移植自 xapian-core 2.2.1：matcher/orpostlist.{h,cc}（OrPostList：两个列表的
+// 加权 OR，随着权重阈值升高会退化为 AndMaybePostList 或 AndPostList）以及
+// matcher/xorpostlist.{h,cc}（XorPostList：被奇数个子节点匹配到的文档）。
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -15,6 +18,8 @@ import "strings"
 
 // estimateOrAssumingIndep is estimate_or_assuming_indep: the estimated size
 // of a OR of two independent lists over their docid ranges.
+// estimateOrAssumingIndep 即 estimate_or_assuming_indep：两个独立列表在其
+// docid 范围上的 OR 的估计大小。
 func estimateOrAssumingIndep(a, af, al, b, bf, bl float64) uint32 {
 	if a > al-af+1.0 {
 		a = al - af + 1.0
@@ -41,6 +46,7 @@ func estimateOrAssumingIndep(a, af, al, b, bf, bl float64) uint32 {
 }
 
 // OrPostList is class OrPostList.
+// OrPostList 是 class OrPostList。
 type OrPostList struct {
 	l, r       PostList
 	lDid, rDid uint32
@@ -50,6 +56,7 @@ type OrPostList struct {
 }
 
 // NewOrPostList is OrPostList(left, right, pltree).
+// NewOrPostList 即 OrPostList(left, right, pltree)。
 func NewOrPostList(left, right PostList, pltree PLTree) *OrPostList {
 	o := &OrPostList{l: left, r: right, pltree: pltree}
 	lTfEst := left.GetTermfreq()
@@ -68,6 +75,7 @@ func NewOrPostList(left, right PostList, pltree PLTree) *OrPostList {
 }
 
 // decayToAnd is OrPostList::decay_to_and.
+// decayToAnd 即 OrPostList::decay_to_and。
 func (o *OrPostList) decayToAnd(did uint32, wMin float64, useCheck bool) (bool, PostList, error) {
 	and := NewAndPostList2(o.l, o.r, o.lMax, o.rMax, o.pltree, o.termfreq)
 	var result PostList
@@ -89,6 +97,7 @@ func (o *OrPostList) decayToAnd(did uint32, wMin float64, useCheck bool) (bool, 
 }
 
 // decayToAndmaybe is OrPostList::decay_to_andmaybe.
+// decayToAndmaybe 即 OrPostList::decay_to_andmaybe。
 func (o *OrPostList) decayToAndmaybe(left, right PostList, did uint32, wMin float64, useCheck bool) (bool, PostList, error) {
 	lMax, rMax := o.lMax, o.rMax
 	if o.l != left {
@@ -114,9 +123,11 @@ func (o *OrPostList) decayToAndmaybe(left, right PostList, did uint32, wMin floa
 }
 
 // GetTermfreq is PostList::get_termfreq.
+// GetTermfreq 即 PostList::get_termfreq。
 func (o *OrPostList) GetTermfreq() uint32 { return o.termfreq }
 
 // GetDocID is OrPostList::get_docid.
+// GetDocID 即 OrPostList::get_docid。
 func (o *OrPostList) GetDocID() uint32 {
 	if o.lDid == 0 {
 		return o.rDid
@@ -128,6 +139,7 @@ func (o *OrPostList) GetDocID() uint32 {
 }
 
 // GetWeight is OrPostList::get_weight.
+// GetWeight 即 OrPostList::get_weight。
 func (o *OrPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 {
 	if o.rDid == 0 || o.lDid < o.rDid {
 		return o.l.GetWeight(docLen, uniqueTerms, wdfDocMax)
@@ -139,9 +151,11 @@ func (o *OrPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 {
 }
 
 // AtEnd is OrPostList::at_end: never true (an exhausted child is pruned).
+// AtEnd 即 OrPostList::at_end：永远不为真（耗尽的子列表会被剪除）。
 func (o *OrPostList) AtEnd() bool { return false }
 
 // RecalcMaxWeight is OrPostList::recalc_maxweight.
+// RecalcMaxWeight 即 OrPostList::recalc_maxweight。
 func (o *OrPostList) RecalcMaxWeight() float64 {
 	o.lMax = o.l.RecalcMaxWeight()
 	o.rMax = o.r.RecalcMaxWeight()
@@ -149,6 +163,7 @@ func (o *OrPostList) RecalcMaxWeight() float64 {
 }
 
 // Next is OrPostList::next.
+// Next 即 OrPostList::next。
 func (o *OrPostList) Next(wMin float64) (PostList, error) {
 	if wMin > o.lMax {
 		if wMin > o.rMax {
@@ -226,6 +241,7 @@ func (o *OrPostList) Next(wMin float64) (PostList, error) {
 }
 
 // SkipTo is OrPostList::skip_to.
+// SkipTo 即 OrPostList::skip_to。
 func (o *OrPostList) SkipTo(did uint32, wMin float64) (PostList, error) {
 	advanceL := did > o.lDid
 	advanceR := did > o.rDid
@@ -282,6 +298,7 @@ func (o *OrPostList) SkipTo(did uint32, wMin float64) (PostList, error) {
 }
 
 // Check is OrPostList::check.
+// Check 即 OrPostList::check。
 func (o *OrPostList) Check(did uint32, wMin float64) (bool, PostList, error) {
 	advanceL := did > o.lDid
 	advanceR := did > o.rDid
@@ -346,6 +363,7 @@ func (o *OrPostList) Check(did uint32, wMin float64) (bool, PostList, error) {
 }
 
 // GetDocIDRange is OrPostList::get_docid_range: the union.
+// GetDocIDRange 即 OrPostList::get_docid_range：取并集。
 func (o *OrPostList) GetDocIDRange() (first, last uint32) {
 	first, last = o.l.GetDocIDRange()
 	f, l := o.r.GetDocIDRange()
@@ -359,11 +377,13 @@ func (o *OrPostList) GetDocIDRange() (first, last uint32) {
 }
 
 // Description is OrPostList::get_description.
+// Description 即 OrPostList::get_description。
 func (o *OrPostList) Description() string {
 	return "(" + o.l.Description() + " OR " + o.r.Description() + ")"
 }
 
 // GetWDF is OrPostList::get_wdf.
+// GetWDF 即 OrPostList::get_wdf。
 func (o *OrPostList) GetWDF() uint32 {
 	if o.rDid == 0 || o.lDid < o.rDid {
 		return o.l.GetWDF()
@@ -375,6 +395,7 @@ func (o *OrPostList) GetWDF() uint32 {
 }
 
 // CountMatchingSubqs is OrPostList::count_matching_subqs.
+// CountMatchingSubqs 即 OrPostList::count_matching_subqs。
 func (o *OrPostList) CountMatchingSubqs() uint32 {
 	if o.rDid == 0 || o.lDid < o.rDid {
 		return o.l.CountMatchingSubqs()
@@ -386,6 +407,7 @@ func (o *OrPostList) CountMatchingSubqs() uint32 {
 }
 
 // GatherPositionLists is OrPostList::gather_position_lists.
+// GatherPositionLists 即 OrPostList::gather_position_lists。
 func (o *OrPostList) GatherPositionLists(orpos *OrPositionList) error {
 	if o.rDid == 0 || o.lDid < o.rDid {
 		return o.l.GatherPositionLists(orpos)
@@ -400,12 +422,15 @@ func (o *OrPostList) GatherPositionLists(orpos *OrPositionList) error {
 }
 
 // ReadPositionList is PostList::read_position_list.
+// ReadPositionList 即 PostList::read_position_list。
 func (o *OrPostList) ReadPositionList() (PositionList, error) { return nil, ErrPositionsNotLeaf }
 
 // OpenPositionList is PostList::open_position_list.
+// OpenPositionList 即 PostList::open_position_list。
 func (o *OrPostList) OpenPositionList() (PositionList, error) { return nil, ErrOpenPositionList }
 
 // XorPostList is class XorPostList.
+// XorPostList 是 class XorPostList。
 type XorPostList struct {
 	did      uint32
 	plist    []PostList
@@ -414,6 +439,7 @@ type XorPostList struct {
 }
 
 // NewXorPostList is XorPostList(pl_begin, pl_end, matcher, db_size).
+// NewXorPostList 即 XorPostList(pl_begin, pl_end, matcher, db_size)。
 func NewXorPostList(plist []PostList, pltree PLTree, dbSize uint32) *XorPostList {
 	x := &XorPostList{plist: append([]PostList{}, plist...), pltree: pltree}
 	scale := 1.0 / float64(dbSize)
@@ -427,18 +453,22 @@ func NewXorPostList(plist []PostList, pltree PLTree, dbSize uint32) *XorPostList
 }
 
 // eraseSublist is XorPostList::erase_sublist.
+// eraseSublist 即 XorPostList::erase_sublist。
 func (x *XorPostList) eraseSublist(i int) {
 	x.plist = append(x.plist[:i], x.plist[i+1:]...)
 	x.pltree.ForceRecalc()
 }
 
 // GetTermfreq is PostList::get_termfreq.
+// GetTermfreq 即 PostList::get_termfreq。
 func (x *XorPostList) GetTermfreq() uint32 { return x.termfreq }
 
 // GetDocID is XorPostList::get_docid.
+// GetDocID 即 XorPostList::get_docid。
 func (x *XorPostList) GetDocID() uint32 { return x.did }
 
 // GetWeight is XorPostList::get_weight.
+// GetWeight 即 XorPostList::get_weight。
 func (x *XorPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 {
 	var result float64
 	for _, pl := range x.plist {
@@ -450,10 +480,13 @@ func (x *XorPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 {
 }
 
 // AtEnd is XorPostList::at_end.
+// AtEnd 即 XorPostList::at_end。
 func (x *XorPostList) AtEnd() bool { return x.did == 0 }
 
 // RecalcMaxWeight is XorPostList::recalc_maxweight: with an even number of
 // children at most all but the weakest can match together.
+// RecalcMaxWeight 即 XorPostList::recalc_maxweight：子节点数为偶数时，至多
+// 除最弱的一个之外的所有子节点可以同时匹配。
 func (x *XorPostList) RecalcMaxWeight() float64 {
 	maxTotal := x.plist[0].RecalcMaxWeight()
 	minMax := maxTotal
@@ -471,12 +504,15 @@ func (x *XorPostList) RecalcMaxWeight() float64 {
 }
 
 // ReadPositionList is XorPostList::read_position_list.
+// ReadPositionList 即 XorPostList::read_position_list。
 func (x *XorPostList) ReadPositionList() (PositionList, error) { return nil, nil }
 
 // OpenPositionList is PostList::open_position_list.
+// OpenPositionList 即 PostList::open_position_list。
 func (x *XorPostList) OpenPositionList() (PositionList, error) { return nil, ErrOpenPositionList }
 
 // Next is XorPostList::next.
+// Next 即 XorPostList::next。
 func (x *XorPostList) Next(wMin float64) (PostList, error) {
 	oldDid := x.did
 	x.did = 0
@@ -520,6 +556,7 @@ func (x *XorPostList) Next(wMin float64) (PostList, error) {
 }
 
 // SkipTo is XorPostList::skip_to.
+// SkipTo 即 XorPostList::skip_to。
 func (x *XorPostList) SkipTo(didMin uint32, wMin float64) (PostList, error) {
 	oldDid := x.did
 	x.did = 0
@@ -563,6 +600,7 @@ func (x *XorPostList) SkipTo(didMin uint32, wMin float64) (PostList, error) {
 }
 
 // GetDocIDRange is XorPostList::get_docid_range: the union.
+// GetDocIDRange 即 XorPostList::get_docid_range：取并集。
 func (x *XorPostList) GetDocIDRange() (first, last uint32) {
 	first, last = x.plist[0].GetDocIDRange()
 	for _, pl := range x.plist[1:] {
@@ -578,6 +616,7 @@ func (x *XorPostList) GetDocIDRange() (first, last uint32) {
 }
 
 // Description is XorPostList::get_description.
+// Description 即 XorPostList::get_description。
 func (x *XorPostList) Description() string {
 	var sb strings.Builder
 	sb.WriteString("(")
@@ -591,6 +630,7 @@ func (x *XorPostList) Description() string {
 }
 
 // GetWDF is XorPostList::get_wdf.
+// GetWDF 即 XorPostList::get_wdf。
 func (x *XorPostList) GetWDF() uint32 {
 	var tot uint32
 	for _, pl := range x.plist {
@@ -602,6 +642,7 @@ func (x *XorPostList) GetWDF() uint32 {
 }
 
 // CountMatchingSubqs is XorPostList::count_matching_subqs.
+// CountMatchingSubqs 即 XorPostList::count_matching_subqs。
 func (x *XorPostList) CountMatchingSubqs() uint32 {
 	var total uint32
 	for _, pl := range x.plist {
@@ -613,9 +654,11 @@ func (x *XorPostList) CountMatchingSubqs() uint32 {
 }
 
 // GatherPositionLists is PostList::gather_position_lists (not reached).
+// GatherPositionLists 即 PostList::gather_position_lists（不会走到）。
 func (x *XorPostList) GatherPositionLists(orpos *OrPositionList) error { return ErrPositionsNotLeaf }
 
 // Check is the PostList default.
+// Check 是 PostList 的默认实现。
 func (x *XorPostList) Check(did uint32, wMin float64) (bool, PostList, error) {
 	return DefaultCheck(x, did, wMin)
 }

@@ -10,6 +10,10 @@ import (
 // TestGlassReadOnlyReopenDuringReads: a writer keeps committing to a glass
 // database while a read-only handle is queried from several goroutines and
 // reopened from another (run with -race).
+//
+// TestGlassReadOnlyReopenDuringReads：写者持续向一个 glass 数据库提交，
+// 同时多个 goroutine 查询一个只读句柄，并由另一个 goroutine 重新打开它
+// （用 -race 运行）。
 func TestGlassReadOnlyReopenDuringReads(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "live.glass")
 	w, err := OpenWritableGlass(dir)
@@ -49,12 +53,19 @@ func TestGlassReadOnlyReopenDuringReads(t *testing.T) {
 					// blocks: that is DatabaseModifiedError by contract and
 					// the caller reopens and retries (libxapian behaves the
 					// same).  Anything else is a bug.
+					//
+					// 写者可能已经回收了我们快照中的某个块：按约定这属于
+					// DatabaseModifiedError，调用方会重新打开并重试
+					// （libxapian 的行为相同）。其他任何错误都是缺陷。
 					if !IsTypeError(err, "DatabaseModifiedError") {
 						t.Error(err)
 						return
 					}
 					// The writer may still be mid-commit (version file
 					// not yet replaced): retry like a real reader would.
+					//
+					// 写者可能仍处于提交过程中（版本文件尚未替换）：
+					// 像真实读者那样重试。
 					var err error
 					for try := 0; try < 200; try++ {
 						if _, err = ro.Reopen(); err != nil {

@@ -87,6 +87,7 @@ func TestOpenModes(t *testing.T) {
 	path := filepath.Join(base, "db")
 
 	// Read-only open of a missing database.
+	// 对不存在的数据库做只读打开。
 	_, err := openStorage(path, false, dbOpen)
 	if !IsTypeError(err, "DatabaseNotFoundError") {
 		t.Fatalf("expected DatabaseNotFoundError, got %v", err)
@@ -96,6 +97,7 @@ func TestOpenModes(t *testing.T) {
 	}
 
 	// DB_CREATE_OR_OPEN creates a writable database.
+	// DB_CREATE_OR_OPEN 创建一个可写数据库。
 	st, err := openStorage(path, true, dbCreateOrOpen)
 	if err != nil {
 		t.Fatalf("create-or-open failed: %v", err)
@@ -109,12 +111,14 @@ func TestOpenModes(t *testing.T) {
 	}
 
 	// DB_CREATE on an existing database fails.
+	// 在已存在的数据库上使用 DB_CREATE 会失败。
 	_, err = openStorage(path, true, dbCreate)
 	if !IsTypeError(err, "DatabaseExistsError") {
 		t.Fatalf("expected DatabaseExistsError, got %v", err)
 	}
 
 	// DB_OPEN opens existing read-only.
+	// DB_OPEN 以只读方式打开已有数据库。
 	ro, err := openStorage(path, false, dbOpen)
 	if err != nil {
 		t.Fatalf("read-only open failed: %v", err)
@@ -134,6 +138,7 @@ func TestOpenModes(t *testing.T) {
 	_ = ro.Close()
 
 	// Mode 3 enforces read-only even if writable=true was passed.
+	// 模式 3 即使传入 writable=true 也强制只读。
 	ro2, err := openStorage(path, true, dbOpen)
 	if err != nil {
 		t.Fatalf("dbOpen with writable=true failed: %v", err)
@@ -145,6 +150,7 @@ func TestOpenModes(t *testing.T) {
 	_ = st.Close()
 
 	// Modes 0/2 enforce writable even if writable=false was passed.
+	// 模式 0/2 即使传入 writable=false 也强制可写。
 	st2, err := openStorage(path, false, dbCreateOrOpen)
 	if err != nil {
 		t.Fatalf("dbCreateOrOpen with writable=false failed: %v", err)
@@ -165,6 +171,7 @@ func TestOpenModes(t *testing.T) {
 	_ = st3.Close()
 
 	// Closed handle errors.
+	// 已关闭句柄报错。
 	if _, err := st3.GetDoc(1); !errors.Is(err, ErrClosed) {
 		t.Fatalf("expected ErrClosed on closed GetDoc, got %v", err)
 	}
@@ -177,6 +184,7 @@ func TestOpenModes(t *testing.T) {
 }
 
 // writableType is a small test helper for *diskStorage.
+// writableType 是用于 *diskStorage 的小测试辅助函数。
 func writableType(s storage) bool { return s.(*diskStorage).writable }
 
 func TestGlassFormatDetection(t *testing.T) {
@@ -190,6 +198,8 @@ func TestGlassFormatDetection(t *testing.T) {
 	// A directory that claims to be glass is never written to: writable
 	// opens refuse it, and a read-only open reports that it is not a valid
 	// glass database instead of creating this package's format there.
+	// 声称是 glass 的目录绝不会被写入：可写打开会拒绝它，只读打开则报告它
+	// 不是一个有效的 glass 数据库，而不会在那里创建本包的格式。
 	for _, mode := range []int{dbCreateOrOpen, dbCreate} {
 		_, err := openStorage(path, true, mode)
 		if !IsTypeError(err, "DatabaseLockError") {
@@ -223,6 +233,7 @@ func TestFlockConflict(t *testing.T) {
 	}
 	// A read-only open while a writer holds the lock must not hang or fail;
 	// it sees the last committed snapshot.
+	// 在写入者持有锁期间进行只读打开不得挂起或失败；它看到最后提交的快照。
 	if _, err := w1.Add(doc(0, "pending", nil, 1), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +267,7 @@ func TestAddCommitReopen(t *testing.T) {
 	t1 := []termPosting{
 		{Term: "hello", Wdf: 2, Pos: []uint32{1, 4}},
 		{Term: "world", Wdf: 1, Pos: []uint32{2}},
-		{Term: "Z", Wdf: 0}, // boolean term
+		{Term: "Z", Wdf: 0}, // boolean term（中文：布尔词项）
 	}
 	d2 := doc(0, "", map[ValueSlot]string{0: ""}, 3)
 	t2 := []termPosting{
@@ -347,6 +358,7 @@ func TestAddCommitReopen(t *testing.T) {
 	}
 
 	// Verify the expected on-disk artefacts exist.
+	// 验证预期的磁盘产物存在。
 	if _, err := os.Stat(filepath.Join(path, "gx.meta")); err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +409,7 @@ func TestReplaceDeleteCommitReopen(t *testing.T) {
 	}
 
 	// Replace doc 2 from base segment.
+	// 替换基础段中的文档 2。
 	err = st.Replace(2, doc(0, "two-new", map[ValueSlot]string{1: "new"}, 5), []termPosting{
 		{Term: "newterm", Wdf: 5, Pos: []uint32{0, 1, 2, 3, 4}},
 		{Term: "uid:2", Wdf: 0},
@@ -415,6 +428,7 @@ func TestReplaceDeleteCommitReopen(t *testing.T) {
 	assertTermInfo(t, st, "newterm", 1, 5)
 
 	// Replace an arbitrary docID beyond NextDocID (Xapian allows this).
+	// 替换一个超出 NextDocID 的任意 docID（Xapian 允许这样做）。
 	err = st.Replace(10, doc(0, "ten", nil, 6), []termPosting{
 		{Term: "shared", Wdf: 6, Pos: []uint32{0, 1, 2, 3, 4, 5}},
 	})
@@ -426,6 +440,7 @@ func TestReplaceDeleteCommitReopen(t *testing.T) {
 	}
 
 	// Delete doc 1; deleting absent docids is a no-op.
+	// 删除文档 1；删除不存在的 docid 是无操作。
 	if err := st.Delete(1); err != nil {
 		t.Fatal(err)
 	}
@@ -461,6 +476,7 @@ func TestReplaceDeleteCommitReopen(t *testing.T) {
 	}
 
 	// DeleteDocumentByTerm-style lookup via Postings.
+	// 通过 Postings 进行 DeleteDocumentByTerm 风格的查找。
 	pl, err = st.Postings("uid:2")
 	if err != nil || len(pl) != 1 || pl[0].DocID != 2 {
 		t.Fatalf("Postings(uid:2) = %+v, %v; want single doc 2", pl, err)
@@ -506,6 +522,7 @@ func TestReplaceDeleteCommitReopen(t *testing.T) {
 	_ = ro.Close()
 
 	// Uncommitted changes must not survive Close.
+	// 未提交的更改不得在 Close 后保留。
 	st, err = openStorage(path, true, dbCreateOrOpen)
 	if err != nil {
 		t.Fatal(err)
@@ -567,6 +584,7 @@ func TestDocValuesBinarySafe(t *testing.T) {
 	_ = ro.Close()
 
 	// Clearing a value with the empty string.
+	// 用空字符串清除一个值。
 	st, err = openStorage(path, true, dbCreateOrOpen)
 	if err != nil {
 		t.Fatal(err)
@@ -637,6 +655,7 @@ func TestPostingsPositionsAndBoolean(t *testing.T) {
 	_ = st.Close()
 
 	// Reopen writable: delta replay + new delta appends.
+	// 以可写方式重新打开：重放增量并追加新增量。
 	st, err = openStorage(path, true, dbCreateOrOpen)
 	if err != nil {
 		t.Fatal(err)
@@ -648,6 +667,7 @@ func TestPostingsPositionsAndBoolean(t *testing.T) {
 	assertPostings(t, pl, wantAlpha)
 
 	// Replace doc 1 with different terms; delta overlay must shadow base postings.
+	// 用不同的词项替换文档 1；增量覆盖必须遮蔽基础倒排表。
 	err = st.Replace(1, doc(0, "gamma", nil, 1), []termPosting{
 		{Term: "gamma", Wdf: 1, Pos: []uint32{0}},
 	})
@@ -685,6 +705,7 @@ func TestCompaction(t *testing.T) {
 	ds.compactDeltaBytes = 1 << 30
 
 	// Commit 1: add 2 docs.
+	// 提交 1：添加 2 个文档。
 	_, err = st.Add(doc(0, "doc-one", map[ValueSlot]string{0: "v1"}, 3), []termPosting{
 		{Term: "common", Wdf: 2, Pos: []uint32{0, 1}},
 		{Term: "one", Wdf: 1, Pos: []uint32{2}},
@@ -703,9 +724,11 @@ func TestCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Delta-size rotation: force a fresh delta on every commit.
+	// 增量大小轮转：每次提交都强制新建增量。
 	ds.maxDeltaFileSize = 0
 
 	// Commit 2: replace doc 1 and add doc 3.
+	// 提交 2：替换文档 1 并添加文档 3。
 	err = st.Replace(1, doc(0, "doc-one-v2", map[ValueSlot]string{0: "v1b"}, 4), []termPosting{
 		{Term: "common", Wdf: 3, Pos: []uint32{0, 1, 2}},
 		{Term: "one", Wdf: 1, Pos: []uint32{3}},
@@ -728,6 +751,7 @@ func TestCompaction(t *testing.T) {
 	}
 
 	// Commit 3: delete doc 2 → 3 deltas → compaction.
+	// 提交 3：删除文档 2 → 3 个增量 → 压缩。
 	if err := st.Delete(2); err != nil {
 		t.Fatal(err)
 	}
@@ -743,6 +767,8 @@ func TestCompaction(t *testing.T) {
 	// The superseded generation and deltas are retired (kept until the next
 	// compaction so readers that loaded the previous gx.meta can still open
 	// them); gx.meta records them.
+	// 被取代的代和增量被标记为退役（保留到下一次压缩，以便加载了先前
+	// gx.meta 的读取者仍能打开它们）；gx.meta 会记录它们。
 	if ds.meta.RetiredGen != 1 || len(ds.meta.RetiredDeltas) == 0 {
 		t.Fatalf("expected generation 0 and its deltas to be retired, got %+v", ds.meta)
 	}
@@ -811,13 +837,14 @@ func TestCompaction(t *testing.T) {
 	_ = ro.Close()
 
 	// Byte threshold compaction: next commit should compact into gen-2.
+	// 字节阈值压缩：下一次提交应压缩到 gen-2。
 	st, err = openStorage(path, true, dbCreateOrOpen)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ds = st.(*diskStorage)
 	ds.compactDeltaCount = 100
-	ds.compactDeltaBytes = 1 // force compaction on the next commit
+	ds.compactDeltaBytes = 1 // force compaction on the next commit（中文：强制在下一次提交时压缩）
 	_, err = st.Add(doc(0, "post-compaction", nil, 2), []termPosting{
 		{Term: "fresh", Wdf: 2, Pos: []uint32{0, 1}},
 	})
@@ -848,6 +875,7 @@ func TestCompaction(t *testing.T) {
 	_ = ro.Close()
 
 	// Further writes after compaction (fresh delta on top of gen-2).
+	// 压缩后的进一步写入（在 gen-2 之上新建增量）。
 	st, err = openStorage(path, true, dbCreateOrOpen)
 	if err != nil {
 		t.Fatal(err)
@@ -967,6 +995,7 @@ func TestCorruptData(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Corrupt the CRC footer.
+	// 破坏 CRC 尾部。
 	bad := append([]byte(nil), orig...)
 	bad[len(bad)-1] ^= 0xff
 	if err := os.WriteFile(metaPath, bad, 0o644); err != nil {
@@ -978,6 +1007,7 @@ func TestCorruptData(t *testing.T) {
 	}
 
 	// Restore meta, then corrupt the delta payload CRC.
+	// 恢复 meta，然后破坏增量负载的 CRC。
 	if err := os.WriteFile(metaPath, orig, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -998,8 +1028,10 @@ func TestCorruptData(t *testing.T) {
 	}
 
 	// Also verify a clean reopen works after restoration.
-	_ = os.WriteFile(deltaPath, d[:4], 0o644) // intentionally truncated
+	// 还要验证恢复后可以干净地重新打开。
+	_ = os.WriteFile(deltaPath, d[:4], 0o644) // intentionally truncated（中文：故意截断）
 	// Verify meta CRC of original file matches helper expectations.
+	// 验证原始文件的 meta CRC 与辅助函数的预期一致。
 	if crc32.ChecksumIEEE(orig[12:len(orig)-4]) != binary.LittleEndian.Uint32(orig[len(orig)-4:]) {
 		t.Fatal("meta CRC helper check failed")
 	}
@@ -1012,7 +1044,7 @@ func TestDeltaRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ds := st.(*diskStorage)
-	ds.maxDeltaFileSize = 0 // always start a fresh delta file
+	ds.maxDeltaFileSize = 0 // always start a fresh delta file（中文：总是新建增量文件）
 	for i := 0; i < 5; i++ {
 		if _, err := st.Add(doc(0, fmt.Sprintf("d%d", i), nil, 1), []termPosting{
 			{Term: fmt.Sprintf("t%d", i), Wdf: 1, Pos: []uint32{0}},
@@ -1046,6 +1078,8 @@ func TestDeltaRotation(t *testing.T) {
 
 // openExtraStorage opens the pure-Go database and returns the concrete
 // *diskStorage, which implements extraStorage.
+// openExtraStorage 打开纯 Go 数据库并返回实现了 extraStorage 的具体类型
+// *diskStorage。
 func openExtraStorage(t *testing.T, path string, writable bool, mode int) *diskStorage {
 	t.Helper()
 	st, err := openStorage(path, writable, mode)
@@ -1119,6 +1153,7 @@ func TestSpellingAddReopen(t *testing.T) {
 	}
 
 	// Pending frequencies are immediately visible to reads on this handle.
+	// 待提交的频率在此句柄上的读取中立即可见。
 	if got := ds.SpellingFreq("alpha"); got != 5 {
 		t.Fatalf("SpellingFreq(alpha) = %d, want 5", got)
 	}
@@ -1134,6 +1169,7 @@ func TestSpellingAddReopen(t *testing.T) {
 	assertSpellingsEqual(t, ds, []spellingEntry{{Word: "alpha", Freq: 5}, {Word: "beta", Freq: 2}})
 
 	// A separate read-only handle sees only committed state: nothing yet.
+	// 独立的只读句柄只看到已提交状态：此时尚无内容。
 	ro := openExtraStorage(t, path, false, dbOpen)
 	assertSpellingsEqual(t, ro, nil)
 	if err := ro.AddSpelling("alpha", 1); !errors.Is(err, ErrReadOnly) {
@@ -1166,6 +1202,7 @@ func TestSpellingAddReopen(t *testing.T) {
 	}
 
 	// Reopen read-only: the committed delta is replayed.
+	// 以只读方式重新打开：重放已提交的增量。
 	ro = openExtraStorage(t, path, false, dbOpen)
 	if got := ro.SpellingFreq("alpha"); got != 5 {
 		t.Fatalf("reopened SpellingFreq(alpha) = %d, want 5", got)
@@ -1187,6 +1224,7 @@ func TestRemoveSpellingUnusedFreq(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Partial removal: no unused frequency.
+	// 部分移除：没有未使用的频率。
 	if unused, err := ds.RemoveSpelling("word", 4); err != nil || unused != 0 {
 		t.Fatalf("RemoveSpelling(4) = (%d, %v), want (0, nil)", unused, err)
 	}
@@ -1195,6 +1233,8 @@ func TestRemoveSpellingUnusedFreq(t *testing.T) {
 	}
 	// Removing more than the current frequency reports the excess as unused,
 	// applies only what exists, and deletes the entry.
+	// 移除超过当前频率的数量时，会把超出部分作为未使用频率报告，只应用实际
+	// 存在的部分，并删除该条目。
 	if unused, err := ds.RemoveSpelling("word", 10); err != nil || unused != 4 {
 		t.Fatalf("RemoveSpelling(10) = (%d, %v), want (4, nil)", unused, err)
 	}
@@ -1202,10 +1242,12 @@ func TestRemoveSpellingUnusedFreq(t *testing.T) {
 		t.Fatalf("SpellingFreq after full removal = %d, want 0", got)
 	}
 	// Removing an absent word reports all of freqdec as unused.
+	// 移除不存在的词会把 freqdec 全部作为未使用频率报告。
 	if unused, err := ds.RemoveSpelling("absent", 7); err != nil || unused != 7 {
 		t.Fatalf("RemoveSpelling(absent) = (%d, %v), want (7, nil)", unused, err)
 	}
 	// Re-adding and removing within the same transaction works.
+	// 在同一事务内重新添加再移除可以正常工作。
 	if err := ds.AddSpelling("word", 5); err != nil {
 		t.Fatal(err)
 	}
@@ -1223,6 +1265,7 @@ func TestRemoveSpellingUnusedFreq(t *testing.T) {
 	}
 
 	// Repeat the unused-frequency checks against committed (base/delta) state.
+	// 针对已提交（基础/增量）状态重复未使用频率检查。
 	ds = openExtraStorage(t, path, true, dbCreateOrOpen)
 	if err := ds.AddSpelling("persist", 3); err != nil {
 		t.Fatal(err)
@@ -1254,6 +1297,7 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 	ds := openExtraStorage(t, path, true, dbCreateOrOpen)
 
 	// Empty terms/synonyms are no-ops.
+	// 空的 term/同义词是无操作。
 	if err := ds.AddSynonym("", "x"); err != nil {
 		t.Fatal(err)
 	}
@@ -1266,7 +1310,7 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 	if err := ds.AddSynonym("color", "hue"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ds.AddSynonym("color", "hue"); err != nil { // duplicate
+	if err := ds.AddSynonym("color", "hue"); err != nil { // duplicate（中文：重复项）
 		t.Fatal(err)
 	}
 	if err := ds.AddSynonym("size", "size"); err != nil {
@@ -1277,6 +1321,7 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 	assertSynonymKeysEqual(t, ds, []string{"color", "size"})
 
 	// Remove is idempotent.
+	// 移除是幂等的。
 	if err := ds.RemoveSynonym("color", "hue"); err != nil {
 		t.Fatal(err)
 	}
@@ -1287,11 +1332,13 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 	assertSynonymKeysEqual(t, ds, []string{"color", "size"})
 
 	// Clearing an unknown term changes nothing.
+	// 清除未知词项不改变任何内容。
 	if err := ds.ClearSynonyms("unknown"); err != nil {
 		t.Fatal(err)
 	}
 	assertSynonymKeysEqual(t, ds, []string{"color", "size"})
 	// Clear then re-add in the same pending transaction.
+	// 在同一待提交事务中先清除再重新添加。
 	if err := ds.ClearSynonyms("color"); err != nil {
 		t.Fatal(err)
 	}
@@ -1307,6 +1354,7 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Committed removal/clear semantics.
+	// 已提交的移除/清除语义。
 	if err := ds.RemoveSynonym("size", "size"); err != nil {
 		t.Fatal(err)
 	}
@@ -1322,6 +1370,7 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 	}
 
 	// Reopen read-only: removal and clear were replayed.
+	// 以只读方式重新打开：重放了移除和清除操作。
 	ro := openExtraStorage(t, path, false, dbOpen)
 	assertSynonymKeysEqual(t, ro, nil)
 	assertSynonymsEqual(t, ro, "color", nil)
@@ -1331,6 +1380,7 @@ func TestSynonymAddRemoveClear(t *testing.T) {
 	}
 
 	// Add synonyms again and verify they persist through Close/Open.
+	// 再次添加同义词，并验证它们能跨 Close/Open 持久化。
 	ds = openExtraStorage(t, path, true, dbCreateOrOpen)
 	if err := ds.AddSynonym("term", "syn1"); err != nil {
 		t.Fatal(err)
@@ -1365,11 +1415,13 @@ func TestPendingExtrasDiscardedWithoutCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Visible on the writing handle before Commit.
+	// 在 Commit 之前于写入句柄上可见。
 	if got := ds.SpellingFreq("pending"); got != 4 {
 		t.Fatalf("SpellingFreq(pending) = %d, want 4", got)
 	}
 	assertSynonymsEqual(t, ds, "term", []string{"syn"})
 	// Close without Commit: the staged extras must disappear.
+	// 不提交就 Close：暂存的附加数据必须消失。
 	if err := ds.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1389,9 +1441,10 @@ func TestExtraCompactionAndReplay(t *testing.T) {
 	ds := openExtraStorage(t, path, true, dbCreateOrOpen)
 	ds.compactDeltaCount = 3
 	ds.compactDeltaBytes = 1 << 30
-	ds.maxDeltaFileSize = 0 // force a fresh delta file on every commit
+	ds.maxDeltaFileSize = 0 // force a fresh delta file on every commit（中文：每次提交都强制新建增量文件）
 
 	// Commit 1.
+	// 提交 1。
 	if _, err := ds.Add(doc(0, "doc-one", nil, 1), []termPosting{{Term: "one", Wdf: 1, Pos: []uint32{0}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1412,6 +1465,7 @@ func TestExtraCompactionAndReplay(t *testing.T) {
 	}
 
 	// Commit 2.
+	// 提交 2。
 	if err := ds.AddSpelling("alpha", 4); err != nil {
 		t.Fatal(err)
 	}
@@ -1432,6 +1486,7 @@ func TestExtraCompactionAndReplay(t *testing.T) {
 	}
 
 	// Commit 3: third delta triggers compaction into generation 1.
+	// 提交 3：第三个增量触发压缩到代 1。
 	if err := ds.RemoveSynonym("alpha", "a1"); err != nil {
 		t.Fatal(err)
 	}
@@ -1466,6 +1521,7 @@ func TestExtraCompactionAndReplay(t *testing.T) {
 
 	// Commits 4-6: replay a delta after compaction, then compact again into
 	// generation 2.
+	// 提交 4-6：压缩后重放一个增量，然后再次压缩到代 2。
 	if err := ds.AddSpelling("alpha", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -1521,6 +1577,7 @@ func TestExtraCompactionAndReplay(t *testing.T) {
 	}
 
 	// Both base generation files exist after compaction.
+	// 压缩后两个基础代文件都存在。
 	for _, name := range []string{"spelling", "synonyms"} {
 		if _, err := os.Stat(filepath.Join(path, "gen-2", name)); err != nil {
 			t.Fatalf("missing gen-2/%s after compaction: %v", name, err)
@@ -1528,6 +1585,7 @@ func TestExtraCompactionAndReplay(t *testing.T) {
 	}
 
 	// Reopen read-only and verify the compacted base plus delta replay.
+	// 以只读方式重新打开，验证压缩后的基础数据加增量重放。
 	ro := openExtraStorage(t, path, false, dbOpen)
 	assertSpellingsEqual(t, ro, []spellingEntry{
 		{Word: "alpha", Freq: 8},
@@ -1563,6 +1621,7 @@ func TestOldFormatWithoutExtraFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate a generation written by an older engine that had no extras.
+	// 模拟由没有附加数据的旧引擎写出的代。
 	for _, name := range []string{"spelling", "synonyms"} {
 		if err := os.Remove(filepath.Join(path, "gen-0", name)); err != nil {
 			t.Fatalf("remove gen-0/%s: %v", name, err)
@@ -1651,6 +1710,9 @@ func TestConcurrentExtraReaders(t *testing.T) {
 // compaction keeps the superseded generation and deltas on disk (retired,
 // recorded in gx.meta) so a reader that loaded the previous gx.meta can
 // still open them; the next compaction removes them.
+// TestCompactionRetiresPreviousGeneration 检查两步清理：一次压缩会把被取代的
+// 代和增量留在磁盘上（退役，记录在 gx.meta 中），以便加载了先前 gx.meta 的
+// 读取者仍能打开它们；下一次压缩会移除它们。
 func TestCompactionRetiresPreviousGeneration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	st, err := openStorage(path, true, dbCreate)
@@ -1658,7 +1720,7 @@ func TestCompactionRetiresPreviousGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ds := st.(*diskStorage)
-	ds.compactDeltaCount = 1 // compact on every commit
+	ds.compactDeltaCount = 1 // compact on every commit（中文：每次提交都压缩）
 	if _, err := st.Add(doc(0, "one", nil, 1), []termPosting{{Term: "one", Wdf: 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1699,6 +1761,8 @@ func TestCompactionRetiresPreviousGeneration(t *testing.T) {
 // TestOrphanDeltaDoesNotBlockCommit: a delta file left by a crashed commit
 // (present on disk but not referenced by gx.meta) must be reused, not make
 // every later commit fail.
+// TestOrphanDeltaDoesNotBlockCommit：崩溃的提交留下的增量文件（在磁盘上存在
+// 但未被 gx.meta 引用）必须被复用，而不是让之后的每次提交都失败。
 func TestOrphanDeltaDoesNotBlockCommit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	st, err := openStorage(path, true, dbCreate)
@@ -1726,6 +1790,7 @@ func TestOrphanDeltaDoesNotBlockCommit(t *testing.T) {
 }
 
 // TestDocIDOverflowRejected: docid MaxUint32 would overflow NextDocID.
+// TestDocIDOverflowRejected：docid MaxUint32 会使 NextDocID 溢出。
 func TestDocIDOverflowRejected(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	st, err := openStorage(path, true, dbCreate)

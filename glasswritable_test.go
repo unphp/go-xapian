@@ -10,6 +10,9 @@ import (
 // API, reopens it read-only and checks the search weights against the values
 // libxapian returns for the same corpus (captured in
 // TestGlassSearchMatchesLibxapian).
+// TestGlassWritableRoundTrip 通过公开 API 创建 glass 数据库，以只读方式重新
+// 打开它，并将搜索权重与 libxapian 对同一语料返回的值进行对比
+// （这些值捕获于 TestGlassSearchMatchesLibxapian）。
 func TestGlassWritableRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "glass")
 	db, err := CreateGlass(dir)
@@ -46,6 +49,7 @@ func TestGlassWritableRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Writes on the same handle are visible after commit.
+	// 同一句柄上的写入在提交后可见。
 	if n, _ := db.DocCount(); n != 6 {
 		t.Fatalf("doccount after commit = %d", n)
 	}
@@ -58,6 +62,7 @@ func TestGlassWritableRoundTrip(t *testing.T) {
 	db.Close()
 
 	// Reopen read-only and search: weights must equal libxapian's.
+	// 以只读方式重新打开并搜索：权重必须与 libxapian 的相等。
 	ro, err := OpenGlass(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +105,7 @@ func TestGlassWritableRoundTrip(t *testing.T) {
 		qp.Close()
 	}
 	// Phrase through positions written by Go.
+	// 通过 Go 写入的位置信息进行短语查询。
 	qp, _ := NewQueryParser()
 	qp.SetDatabase(ro)
 	q, _ := qp.Parse(`"xapian search"`, FlagDefault|FlagPhrase)
@@ -115,6 +121,7 @@ func TestGlassWritableRoundTrip(t *testing.T) {
 	qp.Close()
 
 	// Reopen writable: replace, delete, add, commit; then verify.
+	// 以可写方式重新打开：替换、删除、添加、提交；然后验证。
 	w, err := OpenWritableGlass(dir)
 	if err != nil {
 		t.Fatal(err)

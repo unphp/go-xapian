@@ -17,6 +17,13 @@ import (
 // entries, "Value stats frequency ... but recounting gives ..." from
 // xapian-check).  Docids 256 and 512 (keys ...01 00, ...02 00) sit right
 // after such a separator.
+// TestValueStreamReplaceAcrossTruncatedSeparator：分支键会被截断到
+// 足以区分的前缀字节，因此下降可能落在叶子第一个条目之前，而要找的
+// 键位于前一个叶子中。此时 GlassCursor::find_entry 会回退一步；写
+// 方的查找也必须回退，否则被替换文档的旧值找不到，其块会被写到新的
+// 块上（造成重复条目，xapian-check 会报告 "Value stats frequency ...
+// but recounting gives ..."）。docid 256 和 512（键 ...01 00、...02 00）
+// 就位于这样的分隔符之后。
 func TestValueStreamReplaceAcrossTruncatedSeparator(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "zz-vup")
 	db, err := OpenWritableGlass(dir)

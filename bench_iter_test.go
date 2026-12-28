@@ -5,6 +5,9 @@ import "testing"
 // BenchmarkAndRareCommon: "rare AND common" where common matches 90% of the
 // documents (60 hits) — the iterator path drives from the rare list and skips through
 // the common list instead of materialising and binary-searching it.
+// BenchmarkAndRareCommon："rare AND common"，其中 common 匹配 90% 的文档
+// （60 个命中）——迭代器路径从 rare 列表驱动，并在 common 列表中跳跃前进，
+// 而不是将其整体物化再做二分查找。
 func BenchmarkAndRareCommon(b *testing.B) {
 	for _, backend := range []string{"glass", "own"} {
 		b.Run(backend, func(b *testing.B) {
@@ -25,6 +28,8 @@ func BenchmarkAndRareCommon(b *testing.B) {
 				doc, _ := NewDocument()
 				// common: 90% of the documents; rare documents always also
 				// carry common (60 of them), so the AND has 60 hits.
+				// common：90% 的文档；rare 文档始终也带有 common（共 60 个），
+				// 所以 AND 有 60 个命中。
 				if i%10 != 0 || i%1000 == 0 {
 					doc.AddTerm("common", 1)
 				}
@@ -43,6 +48,7 @@ func BenchmarkAndRareCommon(b *testing.B) {
 			}
 			db.Close()
 			// Production queries run on read-only handles.
+			// 生产查询运行在只读句柄上。
 			if backend == "glass" {
 				db, err = OpenGlass(path)
 			} else {

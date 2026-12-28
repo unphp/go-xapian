@@ -9,6 +9,7 @@ import (
 
 // TestCheckCleanDatabases verifies that databases written by this package
 // (including one with many replacements on a level-3 B-tree) pass Check.
+// TestCheckCleanDatabases 验证本包写出的数据库（包括一个进行了大量替换、层级为 3 的 B 树数据库）都能通过 Check。
 func TestCheckCleanDatabases(t *testing.T) {
 	for _, bs := range []int{2048, 8192} {
 		dir := filepath.Join(t.TempDir(), "clean.glass")
@@ -39,6 +40,7 @@ func TestCheckCleanDatabases(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Replacements and deletions on the committed tree.
+		// 在已提交的树上进行替换和删除。
 		for id := uint32(1); id <= 1500; id += 7 {
 			rec := docRecord{Data: "replaced", Values: map[uint32]string{0: "w"}}
 			terms := []termPosting{{Term: "fresh", Wdf: 2, Pos: []uint32{2}}, {Term: "common", Wdf: 1}}
@@ -73,6 +75,7 @@ func TestCheckCleanDatabases(t *testing.T) {
 
 // TestCheckDetectsCorruption flips bytes in each table file of a clean
 // database and expects Check to report problems rather than panic.
+// TestCheckDetectsCorruption 翻转一个干净数据库中每个表文件的字节，并期望 Check 报告问题而不是 panic。
 func TestCheckDetectsCorruption(t *testing.T) {
 	clean := filepath.Join(t.TempDir(), "clean.glass")
 	db, err := OpenWritable(clean, Options{Create: true, BlockSize: 2048})
@@ -103,6 +106,7 @@ func TestCheckDetectsCorruption(t *testing.T) {
 		// Corrupt the item area of the root block: a byte outside every
 		// item's used range (or in a free block) is invisible to any checker,
 		// so try the eighth points and require at least one to be reported.
+		// 破坏根块的数据项区域：位于所有数据项已用范围之外（或空闲块中）的字节对任何检查器都不可见，因此尝试八个八分点，并要求至少有一个被报告。
 		detected := 0
 		var report strings.Builder
 		for _, frac := range []int{1, 2, 3, 5, 6, 7} {
@@ -128,6 +132,7 @@ func TestCheckDetectsCorruption(t *testing.T) {
 		}
 	}
 	// Truncating a table file must be reported, not crash the checker.
+	// 截断表文件必须被报告出来，而不能让检查器崩溃。
 	dir := filepath.Join(t.TempDir(), "truncated.glass")
 	if err := copyDir(clean, dir); err != nil {
 		t.Fatal(err)

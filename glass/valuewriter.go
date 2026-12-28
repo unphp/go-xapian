@@ -7,6 +7,10 @@
 // merge_changes, set_value_stats, and Glass::ValueUpdater.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：backends/glass/glass_values.h 与
+// glass_values.cc 的写侧——GlassValueManager::add_value、remove_value、
+// add_document、delete_document、replace_document、merge_changes、
+// set_value_stats，以及 Glass::ValueUpdater。
 
 package glass
 
@@ -14,10 +18,14 @@ import "sort"
 
 // chunkSizeThreshold is CHUNK_SIZE_THRESHOLD: a value chunk is written
 // once its tag reaches this size.
+// chunkSizeThreshold 即 CHUNK_SIZE_THRESHOLD：一旦值块的 tag
+// 达到这个大小就写出。
 const chunkSizeThreshold = 2000
 
 // valueUpdater is Glass::ValueUpdater: rewrites a slot's value stream
 // chunk by chunk as documents' values change.
+// valueUpdater 即 Glass::ValueUpdater：随着文档值的变化，
+// 逐块重写某个 slot 的值流。
 type valueUpdater struct {
 	table          *Writer
 	slot           uint32
@@ -35,6 +43,7 @@ func newValueUpdater(table *Writer, slot uint32) *valueUpdater {
 }
 
 // appendToStream is ValueUpdater::append_to_stream.
+// appendToStream 即 ValueUpdater::append_to_stream。
 func (u *valueUpdater) appendToStream(did uint32, value string) error {
 	if len(u.tag) == 0 {
 		u.newFirstDid = did
@@ -50,6 +59,7 @@ func (u *valueUpdater) appendToStream(did uint32, value string) error {
 }
 
 // writeTag is ValueUpdater::write_tag.
+// writeTag 即 ValueUpdater::write_tag。
 func (u *valueUpdater) writeTag() error {
 	if u.firstDid != 0 && u.newFirstDid != u.firstDid {
 		if err := u.table.Delete(ValueChunkKey(u.slot, u.firstDid)); err != nil {
@@ -67,6 +77,7 @@ func (u *valueUpdater) writeTag() error {
 }
 
 // finish is ValueUpdater::~ValueUpdater.
+// finish 即 ValueUpdater::~ValueUpdater。
 func (u *valueUpdater) finish() error {
 	for u.reader != nil && !u.reader.AtEnd() {
 		if err := u.appendToStream(u.reader.GetDocID(), u.reader.GetValue()); err != nil {
@@ -80,6 +91,7 @@ func (u *valueUpdater) finish() error {
 }
 
 // update is ValueUpdater::update.
+// update 即 ValueUpdater::update。
 func (u *valueUpdater) update(did uint32, value string) error {
 	if u.lastAllowedDid != 0 && did > u.lastAllowedDid {
 		if err := u.finish(); err != nil {
@@ -151,25 +163,34 @@ func (u *valueUpdater) update(did uint32, value string) error {
 // ValueWriter is the write side of GlassValueManager over the writable
 // postlist and termlist tables: the pending per-slot changes, the pending
 // used-slot lists and the value statistics a commit applies.
+// ValueWriter 是 GlassValueManager 基于可写倒排表和词表的写侧：
+// 按 slot 暂存的待处理改动、待处理的已用 slot 列表，
+// 以及提交时要应用的值统计。
 type ValueWriter struct {
 	postlist *Writer
 	termlist *Writer
 	// slots is GlassValueManager::slots: did → packed used-slot list.
+	// slots 即 GlassValueManager::slots：did → 打包的已用 slot 列表。
 	slots map[uint32]string
 	// changes is GlassValueManager::changes: slot → did → value ("" =
 	// removed).
+	// changes 即 GlassValueManager::changes：slot → did → 值
+	// （"" 表示删除）。
 	changes map[uint32]map[uint32]string
 	// valueStats is the caller's map<valueno, ValueStats>.
+	// valueStats 是调用方的 map<valueno, ValueStats>。
 	valueStats map[uint32]ValueStats
 }
 
 // NewValueWriter is GlassValueManager(postlist_table, termlist_table).
+// NewValueWriter 即 GlassValueManager(postlist_table, termlist_table)。
 func NewValueWriter(postlist, termlist *Writer) *ValueWriter {
 	return &ValueWriter{postlist: postlist, termlist: termlist, slots: map[uint32]string{},
 		changes: map[uint32]map[uint32]string{}, valueStats: map[uint32]ValueStats{}}
 }
 
 // AddValue is GlassValueManager::add_value.
+// AddValue 即 GlassValueManager::add_value。
 func (v *ValueWriter) AddValue(did, slot uint32, val string) {
 	m, ok := v.changes[slot]
 	if !ok {
@@ -180,11 +201,13 @@ func (v *ValueWriter) AddValue(did, slot uint32, val string) {
 }
 
 // RemoveValue is GlassValueManager::remove_value.
+// RemoveValue 即 GlassValueManager::remove_value。
 func (v *ValueWriter) RemoveValue(did, slot uint32) {
 	v.AddValue(did, slot, "")
 }
 
 // getValueStatsInto is GlassValueManager::get_value_stats(slot, stats).
+// getValueStatsInto 即 GlassValueManager::get_value_stats(slot, stats)。
 func (v *ValueWriter) getValueStatsInto(slot uint32, stats *ValueStats) error {
 	tag, found, err := v.postlist.Get(ValueStatsKey(slot))
 	if err != nil {
@@ -210,12 +233,15 @@ func (v *ValueWriter) getValueStatsInto(slot uint32, stats *ValueStats) error {
 
 // SlotValue is one (slot, value) pair of a document, in ascending slot
 // order (doc.values_begin()..values_end()).
+// SlotValue 是文档的一个 (slot, 值) 对，按 slot 升序排列
+// （doc.values_begin()..values_end()）。
 type SlotValue struct {
 	Slot  uint32
 	Value string
 }
 
 // AddDocument is GlassValueManager::add_document.
+// AddDocument 即 GlassValueManager::add_document。
 func (v *ValueWriter) AddDocument(did uint32, values []SlotValue) error {
 	var slotsUsed []byte
 	prevSlot := ^uint32(0)
@@ -251,6 +277,7 @@ func (v *ValueWriter) AddDocument(did uint32, values []SlotValue) error {
 }
 
 // DeleteDocument is GlassValueManager::delete_document.
+// DeleteDocument 即 GlassValueManager::delete_document。
 func (v *ValueWriter) DeleteDocument(did uint32) error {
 	var s string
 	if cur, ok := v.slots[did]; ok {
@@ -290,6 +317,7 @@ func (v *ValueWriter) DeleteDocument(did uint32) error {
 }
 
 // ReplaceDocument is GlassValueManager::replace_document.
+// ReplaceDocument 即 GlassValueManager::replace_document。
 func (v *ValueWriter) ReplaceDocument(did uint32, values []SlotValue) error {
 	if err := v.DeleteDocument(did); err != nil {
 		return err
@@ -298,6 +326,7 @@ func (v *ValueWriter) ReplaceDocument(did uint32, values []SlotValue) error {
 }
 
 // MergeChanges is GlassValueManager::merge_changes.
+// MergeChanges 即 GlassValueManager::merge_changes。
 func (v *ValueWriter) MergeChanges() error {
 	dids := make([]uint32, 0, len(v.slots))
 	for did := range v.slots {
@@ -343,6 +372,7 @@ func (v *ValueWriter) MergeChanges() error {
 }
 
 // SetValueStats is GlassValueManager::set_value_stats.
+// SetValueStats 即 GlassValueManager::set_value_stats。
 func (v *ValueWriter) SetValueStats() error {
 	slots := make([]uint32, 0, len(v.valueStats))
 	for slot := range v.valueStats {

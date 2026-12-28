@@ -3,6 +3,8 @@
 // Original implementation of this package's own on-disk format; it is not a
 // port of any libxapian backend.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+//
+// 本包自研磁盘格式的原始实现；它不是任何 libxapian 后端的移植。
 
 package xapian
 
@@ -26,10 +28,11 @@ import (
 )
 
 // Xapian open-mode action codes (mirror of xapian/constants.h).
+// Xapian 打开模式的动作码（与 xapian/constants.h 对应）。
 const (
-	dbCreateOrOpen = 0 // create if missing, else open (writable)
-	dbCreate       = 2 // fail if the database already exists (writable)
-	dbOpen         = 3 // fail if the database does not exist (read-only)
+	dbCreateOrOpen = 0 // create if missing, else open (writable)（中文：不存在则创建，否则打开（可写））
+	dbCreate       = 2 // fail if the database already exists (writable)（中文：数据库已存在则失败（可写））
+	dbOpen         = 3 // fail if the database does not exist (read-only)（中文：数据库不存在则失败（只读））
 )
 
 const (
@@ -40,31 +43,34 @@ const (
 	docTermsMagic = "GXDOCRM1"
 	spellingMagic = "GXSPELL1"
 	synonymsMagic = "GXSYN1"
-	docsPadByte   = 0x00 // ensures every stored doc offset is >= 1 (0 = absent)
+	docsPadByte   = 0x00 // ensures every stored doc offset is >= 1 (0 = absent)（中文：确保每个存储的文档偏移都 >= 1（0 表示不存在））
 
 	deltaFrameUpsert byte = 1
 	deltaFrameDelete byte = 2
 	// Spelling and synonym frames extend the delta log without changing its
 	// framing/CRC: the payload after the type byte is described by the spec
 	// in encodeDeltaFrames.
+	// 拼写和同义词帧扩展了增量日志，但不改变其帧格式/CRC：类型字节之后的负载由 encodeDeltaFrames 中的规范描述。
 	deltaFrameAddSpelling    byte = 3
 	deltaFrameRemoveSpelling byte = 4
 	deltaFrameAddSynonym     byte = 5
 	deltaFrameRemoveSynonym  byte = 6
 	deltaFrameClearSynonyms  byte = 7
 
-	defaultMaxDeltaFileSize  uint32 = 16 << 20 // start a fresh delta above 16MB
-	defaultCompactDeltaCount int    = 32       // compact when >= 32 deltas
-	defaultCompactDeltaBytes uint64 = 64 << 20 // compact when delta bytes > 64MB
+	defaultMaxDeltaFileSize  uint32 = 16 << 20 // start a fresh delta above 16MB（中文：超过 16MB 时新建一个增量文件）
+	defaultCompactDeltaCount int    = 32       // compact when >= 32 deltas（中文：增量数 >= 32 时压缩）
+	defaultCompactDeltaBytes uint64 = 64 << 20 // compact when delta bytes > 64MB（中文：增量字节数 > 64MB 时压缩）
 )
 
 // metaDelta records the name and committed byte length of one delta log.
+// metaDelta 记录一个增量日志的名称和已提交的字节长度。
 type metaDelta struct {
 	Name string `json:"Name"`
 	Size uint32 `json:"Size"`
 }
 
 // gxMeta is the JSON body of gx.meta.
+// gxMeta 是 gx.meta 的 JSON 主体。
 type gxMeta struct {
 	Generation  int         `json:"generation"`
 	NextDocID   uint32      `json:"nextDocID"`
@@ -78,17 +84,20 @@ type gxMeta struct {
 	// just before the switch can still open them; the next compaction
 	// removes them.  RetiredGen stores generation+1 (0 = nothing retired);
 	// both absent in older metadata.
+	// RetiredGen / RetiredDeltas 指定最近一次压缩所取代的 generation 目录和增量文件。它们会保留在磁盘上直到下一次压缩，以便在切换前刚读取 gx.meta 的读者仍能打开它们；下一次压缩会删除它们。RetiredGen 存储 generation+1（0 表示没有已退休的文件）；旧元数据中两者都不存在。
 	RetiredGen    int         `json:"retiredGen,omitempty"`
 	RetiredDeltas []metaDelta `json:"retiredDeltas,omitempty"`
 }
 
 // deltaOp is one decoded frame of a delta log.
+// deltaOp 是增量日志中一个已解码的帧。
 type deltaOp struct {
 	typ   byte
 	docID uint32
 	doc   *docRecord
 	terms []termPosting
 	// Spelling/synonym payloads (types 3..7).
+	// 拼写/同义词负载（类型 3..7）。
 	word    string
 	freq    uint32
 	term    string
@@ -97,6 +106,7 @@ type deltaOp struct {
 
 // synonymOp is one staged synonym mutation.  Kinds are applied in order on
 // top of the committed set when computing effective state.
+// synonymOp 是一次暂存的同义词变更。在计算生效状态时，各种操作按顺序应用在已提交集合之上。
 type synonymOp struct {
 	kind    byte
 	synonym string
@@ -109,14 +119,16 @@ const (
 )
 
 // maxSpellingFreq is the saturated spelling frequency.
+// maxSpellingFreq 是饱和后的拼写频率。
 const maxSpellingFreq = uint32(math.MaxUint32)
 
 // overlay is one layer of uncommitted or committed changes on top of a base gen.
 // A nil *docRecord in docs means "deleted".
+// overlay 是叠加在基础 generation 之上的一层未提交或已提交的变更。docs 中的 nil *docRecord 表示“已删除”。
 type overlay struct {
 	docs     map[uint32]*docRecord
 	postings map[string]map[uint32]posting
-	docTerms map[uint32][]string // terms whose postings map contains this docID
+	docTerms map[uint32][]string // terms whose postings map contains this docID（中文：其倒排表映射包含该 docID 的词项）
 }
 
 func newOverlay() overlay {
@@ -129,58 +141,67 @@ func newOverlay() overlay {
 
 // diskStorage implements storage using an immutable generation segment plus an
 // append-only delta log.  All exported methods are safe for concurrent use.
+// diskStorage 使用不可变的 generation 段加上只追加（append-only）的增量日志来实现 storage。所有导出方法都可在并发下安全使用。
 type diskStorage struct {
 	path     string
 	writable bool
-	lockFile *os.File // held (LOCK_EX) for the lifetime of a writable handle
+	lockFile *os.File // held (LOCK_EX) for the lifetime of a writable handle（中文：可写句柄的整个生命周期内持有（LOCK_EX））
 
 	mu     sync.RWMutex
 	closed bool
 	meta   gxMeta
 
 	// Base generation files; only postingsFile and docsFile are kept open.
+	// 基础 generation 文件；只保持打开 postingsFile 和 docsFile。
 	termsFile    *os.File
 	postingsFile *os.File
 	docsFile     *os.File
 	docTermsFile *os.File
 	terms        map[string]termInfo
-	docIndex     []docLocation // entry i describes docID i+1 (Offset==0 means absent)
-	docLens      []uint32      // base document lengths indexed by docID-1; nil for old generations
-	docTerms     []docLocation // base document term-list locations (absolute offsets)
+	docIndex     []docLocation // entry i describes docID i+1 (Offset==0 means absent)（中文：第 i 个条目描述 docID i+1（Offset==0 表示不存在））
+	docLens      []uint32      // base document lengths indexed by docID-1; nil for old generations（中文：以 docID-1 为下标的基础文档长度；旧 generation 为 nil）
+	docTerms     []docLocation // base document term-list locations (absolute offsets)（中文：基础文档词项列表的位置（绝对偏移））
 	maxDocID     uint32
-	baseDocTerms map[uint32][]string // reverse index of base postings, for exact TermInfo
-	dirtyTerms   map[string]bool     // terms whose effective postings differ from base
+	baseDocTerms map[uint32][]string // reverse index of base postings, for exact TermInfo（中文：基础倒排表的反向索引，用于精确的 TermInfo）
+	dirtyTerms   map[string]bool     // terms whose effective postings differ from base（中文：其生效倒排表与基础倒排表不同的词项）
 
-	committed  overlay // replayed delta state
-	pending    overlay // staged but not yet committed
+	committed  overlay // replayed delta state（中文：重放增量后的状态）
+	pending    overlay // staged but not yet committed（中文：已暂存但尚未提交）
 	pendingOps []deltaOp
 
 	// Spelling dictionary and synonym tables: committed state (base generation
 	// plus replayed deltas) and staged pending deltas.
+	// 拼写词典和同义词表：已提交状态（基础 generation 加上重放后的增量）和暂存的待提交增量。
 	spelling        map[string]uint32
 	synonyms        map[string]map[string]bool
 	pendingSpelling map[string]int64
 	pendingSynOps   map[string][]synonymOp
 
 	// Current writable delta log handle (nil when read-only or no deltas yet).
+	// 当前可写增量日志句柄（只读或尚无增量时为 nil）。
 	deltaFile *os.File
 
 	// Postings cache for immutable base segments.  Base postings never change
 	// once written, so decoded lists can be reused across queries.  It is only
 	// populated when the storage has no overlay (no deltas, nothing pending)
 	// because overlays are merged into the result otherwise.
+	// 不可变基础段的倒排表缓存。基础倒排表一旦写入就不再改变，因此已解码列表可跨查询复用。仅当存储没有叠加层（没有增量、没有待提交内容）时才会填充该缓存，否则叠加层会被合并进结果。
 	postCache   map[string][]posting
 	postCacheN  int
 	postCacheMu sync.Mutex
 	// allTermsCache is the sorted base term list of a clean read-only handle.
+	// allTermsCache 是干净的只读句柄的有序基础词项列表。
 	allTermsCache []string
 	allTermsMu    sync.Mutex
 	// baseBytes is the on-disk size of the current base generation.
+	// baseBytes 是当前基础 generation 在磁盘上的大小。
 	baseBytes uint64
 	// metaStamp fingerprints gx.meta as seen by loadExisting, for Reopen.
+	// metaStamp 是 loadExisting 所见的 gx.meta 指纹，用于 Reopen。
 	metaStamp string
 
 	// Thresholds (unexported so tests can force small values).
+	// 阈值（不导出，以便测试强制使用较小的值）。
 	maxDeltaFileSize  uint32
 	compactDeltaCount int
 	compactDeltaBytes uint64
@@ -189,6 +210,7 @@ type diskStorage struct {
 
 // defaultMaxPostCache bounds the number of decoded postings lists kept in
 // memory (each entry is one term's list; typical lists are small).
+// defaultMaxPostCache 限制内存中保留的已解码倒排表数量（每个条目是一个词项的列表；典型列表很小）。
 const defaultMaxPostCache = 4096
 
 var _ storage = (*diskStorage)(nil)
@@ -206,6 +228,15 @@ var _ extraStorage = (*diskStorage)(nil)
 //	3 = DB_OPEN          (fail if database does not exist; read-only)
 //
 // The mode determines writability; writable must be consistent with it.
+// openStorage 打开（或创建）path 处的纯 Go 数据库。
+//
+// createMode 对应 Xapian 的常量：
+//
+//	0 = DB_CREATE_OR_OPEN（不存在则创建，否则打开；可写）
+//	2 = DB_CREATE（数据库已存在则失败；可写）
+//	3 = DB_OPEN（数据库不存在则失败；只读）
+//
+// 模式决定可写性；writable 必须与之保持一致。
 func openStorage(path string, writable bool, createMode int) (storage, error) {
 	switch createMode {
 	case dbCreateOrOpen, dbCreate:
@@ -222,6 +253,7 @@ func openStorage(path string, writable bool, createMode int) (storage, error) {
 		// A single-file glass database (xapian-compact --single-file) is
 		// read-only, exactly as in libxapian: its WritableDatabase treats a
 		// regular file as a stub database instead.
+		// 单文件 glass 数据库（xapian-compact --single-file）是只读的，与 libxapian 完全一致：其 WritableDatabase 会把普通文件当作 stub 数据库处理。
 		if writable {
 			return nil, newError("DatabaseLockError",
 				"database at %q is a single-file libxapian glass database and can only be opened read-only by the pure-Go engine", path)
@@ -236,6 +268,7 @@ func openStorage(path string, writable bool, createMode int) (storage, error) {
 	if !metaExists {
 		// A libxapian glass database: open it read-only through the glass
 		// engine rather than ever writing this package's own format into it.
+		// libxapian glass 数据库：通过 glass 引擎以只读方式打开，绝不把本包自己的格式写入其中。
 		if _, err := os.Stat(glassPath); err == nil {
 			if writable {
 				return nil, newError("DatabaseLockError",
@@ -295,6 +328,7 @@ func (s *diskStorage) releaseLock() {
 }
 
 // createFresh initialises an empty database directory, gen-0 and gx.meta.
+// createFresh 初始化空数据库目录、gen-0 和 gx.meta。
 func (s *diskStorage) createFresh() error {
 	if err := os.MkdirAll(s.path, 0o755); err != nil {
 		return newError("DatabaseError", "cannot create database directory %q: %v", s.path, err)
@@ -334,6 +368,7 @@ func (s *diskStorage) createFresh() error {
 // Reopen reloads a read-only handle if gx.meta changed on disk since it was
 // opened (Xapian::Database::reopen semantics).  It reports whether anything
 // changed.  Writable handles are always current.
+// Reopen 在 gx.meta 自打开以来在磁盘上发生变化时重新加载只读句柄（Xapian::Database::reopen 语义）。它报告是否有任何变化。可写句柄始终是最新的。
 func (s *diskStorage) Reopen() (bool, error) {
 	if s.writable {
 		return false, nil
@@ -347,6 +382,7 @@ func (s *diskStorage) Reopen() (bool, error) {
 		return false, err
 	}
 	// Re-check under the lock: another goroutine may have reopened already.
+	// 在持锁状态下再次检查：可能有另一个 goroutine 已经重新打开过了。
 	if stamp, _ := s.readMetaStamp(); stamp == s.metaStamp {
 		return false, nil
 	}
@@ -361,6 +397,7 @@ func (s *diskStorage) Reopen() (bool, error) {
 }
 
 // readMetaStamp returns a cheap fingerprint of gx.meta (size + mtime).
+// readMetaStamp 返回 gx.meta 的廉价指纹（大小 + mtime）。
 func (s *diskStorage) readMetaStamp() (string, error) {
 	info, err := os.Stat(filepath.Join(s.path, "gx.meta"))
 	if err != nil {
@@ -371,11 +408,13 @@ func (s *diskStorage) readMetaStamp() (string, error) {
 
 // loadExisting reads gx.meta, opens the base generation and replays deltas.
 // A read-only handle holds LOCK_SH for the duration of this operation only.
+// loadExisting 读取 gx.meta，打开基础 generation 并重放增量。只读句柄仅在该操作期间持有 LOCK_SH。
 func (s *diskStorage) loadExisting() error {
 	lockPath := filepath.Join(s.path, "gx.lock")
 	// A read-only handle only needs read access to the lock file: flock(2)
 	// works on a read-only descriptor, so a database directory without write
 	// permission can still be searched (as with libxapian).
+	// 只读句柄只需对锁文件有读权限：flock(2) 可在只读描述符上工作，因此没有写权限的数据库目录仍然可以搜索（与 libxapian 相同）。
 	flag := os.O_RDONLY
 	if s.writable {
 		flag = os.O_RDWR | os.O_CREATE
@@ -386,6 +425,7 @@ func (s *diskStorage) loadExisting() error {
 			return newError("DatabaseError", "cannot open lock file: %v", err)
 		}
 		// An old/read-only distribution without gx.lock has no active writer.
+		// 没有 gx.lock 的旧版/只读分发没有活动写者。
 		lf = nil
 	}
 	if s.writable {
@@ -406,6 +446,7 @@ func (s *diskStorage) loadExisting() error {
 		// writer holds the exclusive lock, continue anyway: gx.meta is published
 		// atomically and every generation/delta file it references is immutable,
 		// so the snapshot stays consistent without reader-side locking.
+		// 在读取已提交快照时短暂获取共享建议锁。在不支持共享锁的平台（Windows）上，或写者持有排他锁时，仍继续执行：gx.meta 是原子发布的，它引用的每个 generation/增量文件都是不可变的，因此即便读者侧不加锁，快照也保持一致。
 		held, err := flockSharedTry(lf)
 		if err != nil {
 			_ = lf.Close()
@@ -428,6 +469,7 @@ func (s *diskStorage) readCommittedSnapshot() error {
 	// deleting superseded files) between our readMeta and the moment the
 	// generation files are opened.  When that happens the snapshot just read
 	// is stale: re-read gx.meta and start over instead of failing.
+	// 在我们读取元数据与打开 generation 文件之间，写者可能执行压缩（替换 gx.meta，并在下一次压缩时删除被取代的文件）。发生这种情况时，刚读取的快照已经过期：重新读取 gx.meta 并重试，而不是失败。
 	const attempts = 8
 	var err error
 	for i := 0; ; i++ {
@@ -465,6 +507,7 @@ func (s *diskStorage) readCommittedSnapshotOnce() error {
 // by a crashed commit, generation directories other than the live and the
 // retired one, and abandoned compaction temporaries.  The caller holds the
 // exclusive writer lock.
+// gcOrphans 删除不再被 gx.meta 引用的文件：崩溃提交遗留的增量文件、除当前和退休之外的其他 generation 目录，以及被放弃的压缩临时文件。调用方持有排他写锁。
 func (s *diskStorage) gcOrphans() {
 	entries, err := os.ReadDir(s.path)
 	if err != nil {
@@ -497,6 +540,7 @@ func (s *diskStorage) gcOrphans() {
 func (s *diskStorage) openBase() error {
 	// The base segment is being replaced (first open or compaction): cached
 	// decoded lists and the sorted term list no longer describe it.
+	// 基础段正在被替换（首次打开或压缩）：已缓存的解码列表和有序词项列表不再描述它。
 	s.clearPostCache()
 	s.allTermsCache = nil
 	genDir := filepath.Join(s.path, fmt.Sprintf("gen-%d", s.meta.Generation))
@@ -607,10 +651,12 @@ func (s *diskStorage) openBase() error {
 
 	// Reverse index from docID to base terms, so TermInfo can compute exact
 	// postings counts even when documents carrying a term are deleted.
+	// 从 docID 到基础词项的反向索引，使 TermInfo 即使在携带某词项的文档已被删除时也能计算出精确的倒排表计数。
 	s.baseDocTerms = make(map[uint32][]string)
 	// Read-only handles with no committed deltas never modify or replay a base
 	// document, so they do not need this reverse index.  Skipping it avoids an
 	// O(index) scan (and the associated memory) on the search path.
+	// 没有已提交增量的只读句柄从不修改或重放基础文档，因此不需要这个反向索引。跳过它可以避免在搜索路径上做 O(index) 扫描（以及相应的内存开销）。
 	if s.writable || len(s.meta.Deltas) > 0 {
 		for term, ti := range terms {
 			pl, err := readPostingsListAt(pf, ti.Offset, ti.Length)
@@ -626,6 +672,7 @@ func (s *diskStorage) openBase() error {
 }
 
 // replayDeltas applies all committed delta frames in order.
+// replayDeltas 按顺序应用所有已提交的增量帧。
 func (s *diskStorage) replayDeltas() error {
 	s.committed = newOverlay()
 	for i, d := range s.meta.Deltas {
@@ -675,6 +722,7 @@ func isValidDeltaName(name string) bool {
 }
 
 // applyOp updates an overlay layer with one decoded delta operation.
+// applyOp 用一个已解码的增量操作更新叠加层。
 func (s *diskStorage) applyOp(l *overlay, op deltaOp) {
 	switch op.typ {
 	case deltaFrameUpsert:
@@ -697,6 +745,7 @@ func (s *diskStorage) applyOp(l *overlay, op deltaOp) {
 // The committed spelling/synonym mutators are shared by delta replay and the
 // non-compacting Commit path.  applyOp is only ever called for committed
 // state, so each op is applied exactly once.
+// 已提交的拼写/同义词修改器由增量重放和非压缩的 Commit 路径共用。applyOp 只对已提交状态调用，因此每个操作只应用一次。
 func (s *diskStorage) applySpellingAddCommitted(word string, freq uint32) {
 	if word == "" || freq == 0 {
 		return
@@ -798,6 +847,7 @@ func (s *diskStorage) applyDelete(l *overlay, docID uint32) {
 }
 
 // ---------- read API ----------
+// ---------- 读 API ----------
 
 func (s *diskStorage) checkOpen() error {
 	if s.closed {
@@ -878,6 +928,7 @@ func (s *diskStorage) GetDoc(docID uint32) (*docRecord, error) {
 // generations store a compact length table (doclens) alongside the term and
 // document indices; an old generation without that file falls back to GetDoc.
 // DocLenTable returns every live document's length indexed by docID-1.
+// DocLen 返回文档长度而无需读取完整记录。基础 generation 在词项索引和文档索引之外还存储一个紧凑的长度表（doclens）；没有该文件的旧 generation 会回退到 GetDoc。DocLenTable 返回每个存活文档的长度，以 docID-1 为下标。
 func (s *diskStorage) DocLenTable() []uint32 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -945,6 +996,7 @@ func (s *diskStorage) DocLen(docID uint32) uint32 {
 }
 
 // Positions returns a document's positions for term (positionLister).
+// Positions 返回文档中 term 的各个位置（positionLister）。
 func (s *diskStorage) Positions(docID uint32, term string) ([]uint32, error) {
 	posts, err := s.Postings(term)
 	if err != nil {
@@ -955,6 +1007,7 @@ func (s *diskStorage) Positions(docID uint32, term string) ([]uint32, error) {
 
 // overlayTerms builds a document's term list from an overlay layer.  The
 // overlay stores the term names separately from the postings maps.
+// overlayTerms 从叠加层构建文档的词项列表。叠加层把词项名称与倒排表映射分开存储。
 func overlayTerms(l *overlay, docID uint32) []termPosting {
 	names := l.docTerms[docID]
 	if len(names) == 0 {
@@ -977,6 +1030,7 @@ func overlayTerms(l *overlay, docID uint32) []termPosting {
 // DocTerms returns a document's term list (with wdf) from the base generation
 // or an overlay.  It powers ESet candidate collection without scanning the
 // whole term dictionary.
+// DocTerms 从基础 generation 或叠加层返回文档的词项列表（含 wdf）。它支撑 ESet 候选收集，无需扫描整个词项词典。
 func (s *diskStorage) DocTerms(docID uint32) ([]termPosting, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1040,6 +1094,7 @@ func readDocTermsAt(f *os.File, loc docLocation) ([]termPosting, error) {
 }
 
 // cachedPostings returns a decoded postings list from the cache.
+// cachedPostings 从缓存返回已解码的倒排表。
 func (s *diskStorage) cachedPostings(key string) ([]posting, bool) {
 	s.postCacheMu.Lock()
 	pl, ok := s.postCache[key]
@@ -1050,6 +1105,7 @@ func (s *diskStorage) cachedPostings(key string) ([]posting, bool) {
 // storePostings adds a decoded list to the cache under key, evicting arbitrary
 // entries once full (an acceptable approximation of LRU here: the working set
 // of hot terms is small and gets re-cached after one read).
+// storePostings 把已解码列表以 key 加入缓存，满时淘汰任意条目（在这里可以接受地近似 LRU：热词项的工作集很小，读一次后就会重新缓存）。
 func (s *diskStorage) storePostings(key string, pl []posting) {
 	if s.maxPostCache <= 0 {
 		return
@@ -1074,6 +1130,7 @@ func (s *diskStorage) storePostings(key string, pl []posting) {
 
 // basePostings returns the immutable base-segment postings for term, caching
 // the decoded list.  The caller holds s.mu (read or write).
+// basePostings 返回 term 的不可变基础段倒排表，并缓存已解码列表。调用方持有 s.mu（读锁或写锁）。
 func (s *diskStorage) basePostings(term string) ([]posting, error) {
 	ti, inBase := s.terms[term]
 	if !inBase {
@@ -1096,6 +1153,7 @@ func (s *diskStorage) basePostings(term string) ([]posting, error) {
 }
 
 // clearPostCache drops every cached list (after a compaction changed the base).
+// clearPostCache 丢弃所有已缓存列表（在压缩改变基础段之后）。
 func (s *diskStorage) clearPostCache() {
 	s.postCacheMu.Lock()
 	s.postCache = make(map[string][]posting)
@@ -1106,6 +1164,7 @@ func (s *diskStorage) clearPostCache() {
 func (s *diskStorage) postingsLocked(term string) ([]posting, error) {
 	// A read-only handle never mutates, so its effective (base + overlay)
 	// lists are stable and can be cached as a whole.
+	// 只读句柄从不修改，因此其生效（基础 + 叠加）列表是稳定的，可以整体缓存。
 	if !s.writable {
 		if pl, ok := s.cachedPostings("e:" + term); ok {
 			return pl, nil
@@ -1155,6 +1214,7 @@ func (s *diskStorage) postingsLocked(term string) ([]posting, error) {
 // time from a single ReadAt of its byte range (no per-posting I/O).  It is
 // only used for handles without any delta, so the base region is the whole
 // list.
+// filePostingsIter 从其字节范围的一次 ReadAt 中逐个解码基础段倒排表项（没有逐条目的 I/O）。它只用于没有任何增量的句柄，因此基础区域就是整个列表。
 type filePostingsIter struct {
 	s       *diskStorage
 	f       *os.File
@@ -1198,6 +1258,7 @@ func (it *filePostingsIter) Next() (posting, bool, error) { return it.read() }
 func (it *filePostingsIter) SkipTo(did uint32) (posting, bool, error) {
 	// The list is sorted; a galloping search over the decoded prefix is
 	// not worth it for the sizes involved, so scan.
+	// 列表是有序的；对于涉及的规模，在已解码前缀上做跳跃搜索并不划算，因此直接扫描。
 	for {
 		p, ok, err := it.read()
 		if err != nil || !ok || p.DocID >= did {
@@ -1229,6 +1290,7 @@ func (emptyPostingIter) Close()                               {}
 
 // PostingsIterators implements postingsIteratorProvider for handles without
 // deltas; the read lock is held until the last iterator is Closed.
+// PostingsIterators 为没有增量的句柄实现 postingsIteratorProvider；读锁会一直持有到最后一个迭代器被 Closed。
 func (s *diskStorage) PostingsIterators(terms []string, withPos bool) ([]postingIter, error) {
 	s.mu.RLock()
 	if s.closed || s.writable || len(s.dirtyTerms) > 0 {
@@ -1289,6 +1351,7 @@ func (s *diskStorage) Postings(term string) ([]posting, error) {
 	}
 	// A read-only handle's effective lists never change (Reopen replaces
 	// them wholesale under the write lock), so a cache hit needs no I/O.
+	// 只读句柄的生效列表永不改变（Reopen 会在写锁下整体替换它们），因此缓存命中无需 I/O。
 	if !s.writable {
 		if pl, ok := s.cachedPostings("e:" + term); ok {
 			return pl, nil
@@ -1326,6 +1389,7 @@ func (s *diskStorage) TermInfo(term string) (termInfo, bool) {
 func (s *diskStorage) AllTerms() []string {
 	// A read-only, overlay-free handle has an immutable term dictionary; its
 	// sorted term list is computed once and shared.  Callers never mutate it.
+	// 只读且无叠加层的句柄拥有不可变的词项词典；其有序词项列表只计算一次并共享。调用方从不修改它。
 	if !s.writable && len(s.committed.postings) == 0 && len(s.pending.postings) == 0 &&
 		len(s.dirtyTerms) == 0 {
 		s.mu.RLock()
@@ -1369,6 +1433,7 @@ func (s *diskStorage) AllTerms() []string {
 		len(s.dirtyTerms) == 0 {
 		// Published for the RLock fast path above; guard the write itself
 		// so two first callers do not race on the slice header.
+		// 发布给上面的 RLock 快速路径；保护写入本身，避免两个首次调用者在 slice 头上产生竞争。
 		s.allTermsMu.Lock()
 		s.allTermsCache = terms
 		s.allTermsMu.Unlock()
@@ -1377,6 +1442,7 @@ func (s *diskStorage) AllTerms() []string {
 }
 
 // ---------- write API ----------
+// ---------- 写 API ----------
 
 func (s *diskStorage) checkWritable() error {
 	if err := s.checkOpen(); err != nil {
@@ -1435,6 +1501,7 @@ func (s *diskStorage) addLocked(doc *docRecord, terms []termPosting) (uint32, er
 func (s *diskStorage) replaceLocked(docID uint32, doc *docRecord, terms []termPosting) error {
 	if docID >= math.MaxUint32 {
 		// NextDocID is docID+1; the highest docid must stay representable.
+		// NextDocID 是 docID+1；最高的 docid 必须保持可表示。
 		return newError("DatabaseError", "document id %d is out of range (maximum %d)", docID, uint32(math.MaxUint32-1))
 	}
 	old, existed, err := s.docStateLocked(docID)
@@ -1476,7 +1543,7 @@ func (s *diskStorage) deleteLocked(docID uint32) error {
 		return err
 	}
 	if !existed {
-		return nil // Xapian: deleting an absent document is a no-op
+		return nil // Xapian: deleting an absent document is a no-op（中文：Xapian：删除不存在的文档是无操作）
 	}
 	s.applyDelete(&s.pending, docID)
 	s.pendingOps = append(s.pendingOps, deltaOp{typ: deltaFrameDelete, docID: docID})
@@ -1486,9 +1553,11 @@ func (s *diskStorage) deleteLocked(docID uint32) error {
 }
 
 // ---------- spelling and synonym extras ----------
+// ---------- 拼写和同义词附加功能 ----------
 
 // spellingFreqLocked returns the effective frequency of word: committed state
 // plus the net pending delta, clamped to >= 0 and saturated at uint32 max.
+// spellingFreqLocked 返回 word 的生效频率：已提交状态加上净待提交增量，下限截断为 >= 0，并在 uint32 最大值处饱和。
 func (s *diskStorage) spellingFreqLocked(word string) uint32 {
 	cur := int64(s.spelling[word]) + s.pendingSpelling[word]
 	if cur <= 0 {
@@ -1502,6 +1571,7 @@ func (s *diskStorage) spellingFreqLocked(word string) uint32 {
 
 // effectiveSpellingsLocked merges committed and pending spelling counts and
 // returns the non-zero entries sorted by word.
+// effectiveSpellingsLocked 合并已提交和待提交的拼写计数，返回按词排序的非零条目。
 func (s *diskStorage) effectiveSpellingsLocked() []spellingEntry {
 	merged := make(map[string]uint32, len(s.spelling)+len(s.pendingSpelling))
 	for word, freq := range s.spelling {
@@ -1523,6 +1593,7 @@ func (s *diskStorage) effectiveSpellingsLocked() []spellingEntry {
 }
 
 // effectiveSynonymsLocked returns the effective synonym set for term.
+// effectiveSynonymsLocked 返回 term 的生效同义词集合。
 func (s *diskStorage) effectiveSynonymsLocked(term string) map[string]bool {
 	set := make(map[string]bool)
 	for syn := range s.synonyms[term] {
@@ -1543,6 +1614,7 @@ func (s *diskStorage) effectiveSynonymsLocked(term string) map[string]bool {
 
 // effectiveSynonymMapLocked returns every term with a non-empty effective
 // synonym set, copying each set.
+// effectiveSynonymMapLocked 返回每个具有非空生效同义词集合的词项，并复制每个集合。
 func (s *diskStorage) effectiveSynonymMapLocked() map[string]map[string]bool {
 	terms := make(map[string]bool, len(s.synonyms)+len(s.pendingSynOps))
 	for term := range s.synonyms {
@@ -1701,6 +1773,7 @@ func (s *diskStorage) SynonymKeys() []string {
 }
 
 // ---------- commit and compaction ----------
+// ---------- 提交与压缩 ----------
 
 func (s *diskStorage) Commit() error {
 	s.mu.Lock()
@@ -1713,6 +1786,7 @@ func (s *diskStorage) Commit() error {
 	}
 
 	// Determine the delta file to append to.
+	// 确定要追加的增量文件。
 	newDeltaCreated := false
 	deltaName := ""
 	startSize := uint32(0)
@@ -1725,6 +1799,7 @@ func (s *diskStorage) Commit() error {
 			// A delta with this id exists but gx.meta (read under the
 			// exclusive lock) does not reference it: it was left behind by a
 			// commit that crashed before gx.meta was replaced.  Reuse it.
+			// 具有该 id 的增量文件已存在，但 gx.meta（在排他锁下读取）并未引用它：它是一次在替换 gx.meta 之前崩溃的提交所遗留的文件。复用它。
 			df, err = os.OpenFile(deltaPath, os.O_RDWR|os.O_TRUNC, 0o644)
 		}
 		if err != nil {
@@ -1772,6 +1847,7 @@ func (s *diskStorage) Commit() error {
 	// and a rewrite costs about as much as re-encoding the delta, so small
 	// databases and small bases compact early while large bases keep cheap
 	// incremental commits.
+	// 压缩阈值：配置的上限；当配置的上限是默认值时，则自适应地取基础大小的四分之一（至少 1MB）。从紧凑的基础段提供服务远比重放增量便宜，而重写的成本大约相当于重新编码增量，因此小数据库和小基础段会较早压缩，而大基础段仍保持廉价的增量提交。
 	compactBytes := s.compactDeltaBytes
 	if compactBytes == defaultCompactDeltaBytes {
 		adaptive := s.baseBytes / 4
@@ -1792,6 +1868,7 @@ func (s *diskStorage) Commit() error {
 			return err
 		}
 		// The new base generation already contains the entire effective state.
+		// 新的基础 generation 已经包含全部生效状态。
 		s.committed = newOverlay()
 		s.dirtyTerms = make(map[string]bool)
 	} else if err := writeMeta(s.path, &newMeta); err != nil {
@@ -1801,6 +1878,7 @@ func (s *diskStorage) Commit() error {
 	s.meta = newMeta
 	if !needCompact {
 		// Merge pending into committed and clear pending.
+		// 把待提交内容合并进已提交内容，并清空待提交内容。
 		for _, op := range s.pendingOps {
 			s.applyOp(&s.committed, op)
 		}
@@ -1814,6 +1892,7 @@ func (s *diskStorage) Commit() error {
 
 // abortDeltaAppend rolls back a failed append so the previous committed state
 // remains intact and a subsequent Commit can retry.
+// abortDeltaAppend 回滚失败的追加，使之前的已提交状态保持完整，后续 Commit 可以重试。
 func (s *diskStorage) abortDeltaAppend(name string, created bool, startSize uint32) {
 	if s.deltaFile != nil {
 		_ = s.deltaFile.Close()
@@ -1829,6 +1908,7 @@ func (s *diskStorage) abortDeltaAppend(name string, created bool, startSize uint
 // compactLocked writes all effective documents and postings into gen-(N+1),
 // atomically replaces gx.meta with an empty delta list, and removes the old
 // generation and delta files.  Caller must hold s.mu for writing.
+// compactLocked 把所有生效的文档和倒排表写入 gen-(N+1)，用空的增量列表原子地替换 gx.meta，并删除旧的 generation 和增量文件。调用方必须持有 s.mu 写锁。
 func (s *diskStorage) compactLocked(newMeta *gxMeta) error {
 	docs, postings, err := s.effectiveStateLocked()
 	if err != nil {
@@ -1873,6 +1953,7 @@ func (s *diskStorage) compactLocked(newMeta *gxMeta) error {
 	fsyncDir(s.path)
 
 	// Release the delta handle before removing old delta files.
+	// 在删除旧增量文件之前释放增量句柄。
 	if s.deltaFile != nil {
 		_ = s.deltaFile.Close()
 		s.deltaFile = nil
@@ -1884,6 +1965,7 @@ func (s *diskStorage) compactLocked(newMeta *gxMeta) error {
 	// The generation and deltas superseded now stay on disk until the next
 	// compaction, so readers that loaded the previous gx.meta moments ago
 	// can still open them; files retired by the previous compaction go.
+	// 现在被取代的 generation 和增量会保留在磁盘上直到下一次压缩，因此不久前加载了上一个 gx.meta 的读者仍能打开它们；上次压缩退休的文件则会被删除。
 	prevRetiredGen := s.meta.RetiredGen
 	prevRetiredDeltas := s.meta.RetiredDeltas
 	compactMeta.RetiredGen = oldGeneration + 1
@@ -1893,6 +1975,7 @@ func (s *diskStorage) compactLocked(newMeta *gxMeta) error {
 	}
 
 	// Swap in the new base generation.
+	// 换入新的基础 generation。
 	s.closeBaseHandles()
 	s.meta.Generation = newGeneration
 	if err := s.openBase(); err != nil {
@@ -1901,6 +1984,7 @@ func (s *diskStorage) compactLocked(newMeta *gxMeta) error {
 	*newMeta = compactMeta
 
 	// Best-effort cleanup of the files retired by the previous compaction.
+	// 尽力清理上次压缩退休的文件。
 	if prevRetiredGen > 0 {
 		if g := prevRetiredGen - 1; g != newGeneration && g != oldGeneration {
 			_ = os.RemoveAll(filepath.Join(s.path, fmt.Sprintf("gen-%d", g)))
@@ -1914,6 +1998,7 @@ func (s *diskStorage) compactLocked(newMeta *gxMeta) error {
 
 // effectiveStateLocked returns the merged documents and postings of base +
 // committed + pending layers, sorted for deterministic on-disk encoding.
+// effectiveStateLocked 返回基础层 + 已提交层 + 待提交层合并后的文档和倒排表，并排序以保证磁盘编码的确定性。
 func (s *diskStorage) effectiveStateLocked() ([]*docRecord, map[string][]posting, error) {
 	docIDs := make(map[uint32]bool)
 	for i := uint32(0); i < s.maxDocID; i++ {
@@ -1999,6 +2084,7 @@ func (s *diskStorage) effectiveStateLocked() ([]*docRecord, map[string][]posting
 }
 
 // ---------- close ----------
+// ---------- 关闭 ----------
 
 func (s *diskStorage) Close() error {
 	s.mu.Lock()
@@ -2035,6 +2121,7 @@ func (s *diskStorage) closeHandles() {
 }
 
 // ---------- file format helpers ----------
+// ---------- 文件格式辅助函数 ----------
 
 func writeMeta(path string, m *gxMeta) error {
 	body, err := json.Marshal(m)
@@ -2101,6 +2188,7 @@ func readMeta(path string, m *gxMeta) error {
 }
 
 // fsyncDir is best-effort: some filesystems do not support syncing directories.
+// fsyncDir 是尽力而为的：有些文件系统不支持同步目录。
 func fsyncDir(path string) {
 	if f, err := os.Open(path); err == nil {
 		_ = f.Sync()
@@ -2376,6 +2464,7 @@ func decodeDeltaPayload(payload []byte) (deltaOp, error) {
 // docs must be sorted by DocID and contain no gaps beyond maxDocID.
 // spellings and synonyms are the effective extras snapshot; they may be nil
 // for an empty database or when loading an old generation without extras.
+// writeGeneration 把一个不可变的 generation 段写入 dir。docs 必须按 DocID 排序，并且除 maxDocID 之外不能有空隙。spellings 和 synonyms 是生效附加功能快照；对于空数据库，或在加载没有附加功能的旧 generation 时，它们可以为 nil。
 func writeGeneration(dir string, docs []*docRecord, postings map[string][]posting, maxDocID uint32,
 	spellings []spellingEntry, synonyms map[string]map[string]bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -2388,6 +2477,7 @@ func writeGeneration(dir string, docs []*docRecord, postings map[string][]postin
 	sort.Strings(terms)
 
 	// Build postings data and term dictionary.
+	// 构建倒排表数据和词项词典。
 	var pw bufWriter
 	var tw bufWriter
 	tw.raw([]byte(termsMagic))
@@ -2413,8 +2503,9 @@ func writeGeneration(dir string, docs []*docRecord, postings map[string][]postin
 	}
 
 	// Build docs data and docindex.
+	// 构建文档数据和 docindex。
 	var dw bufWriter
-	dw.raw([]byte{docsPadByte}) // offset 0 is reserved to mean "absent"
+	dw.raw([]byte{docsPadByte}) // offset 0 is reserved to mean "absent"（中文：偏移 0 保留用于表示“不存在”）
 	locations := make([]docLocation, maxDocID)
 	for _, doc := range docs {
 		if doc.DocID == 0 || doc.DocID > maxDocID {
@@ -2446,6 +2537,7 @@ func writeGeneration(dir string, docs []*docRecord, postings map[string][]postin
 	// Per-document term lists (term names + wdf) for ESet/facet expansion.
 	// The location table is stored before the term-list blob; a leading pad
 	// byte reserves offset 0 for "no term list".
+	// 供 ESet/分面扩展使用的逐文档词项列表（词项名称 + wdf）。位置表存储在词项列表数据块之前；开头的填充字节保留偏移 0 用于表示“没有词项列表”。
 	termsByDoc := make([][]termPosting, int(maxDocID)+1)
 	for _, term := range terms {
 		for _, p := range postings[term] {
@@ -2455,7 +2547,7 @@ func writeGeneration(dir string, docs []*docRecord, postings map[string][]postin
 		}
 	}
 	var dtb bufWriter
-	dtb.raw([]byte{0}) // offset 0 is the absent sentinel
+	dtb.raw([]byte{0}) // offset 0 is the absent sentinel（中文：偏移 0 是不存在哨兵值）
 	dtLocs := make([]docLocation, maxDocID)
 	for id := uint32(1); id <= maxDocID; id++ {
 		list := termsByDoc[id]
@@ -2506,6 +2598,7 @@ func writeGeneration(dir string, docs []*docRecord, postings map[string][]postin
 		}
 	}
 	// Sync the files.
+	// 同步这些文件。
 	for name := range files {
 		if f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY, 0); err == nil {
 			_ = f.Sync()
@@ -2517,6 +2610,7 @@ func writeGeneration(dir string, docs []*docRecord, postings map[string][]postin
 
 // encodeSpellingFile serialises the spelling dictionary: magic, count, then
 // word-length/word/frequency triples sorted ascending by word.
+// encodeSpellingFile 序列化拼写词典：magic、计数，以及按词升序排列的词长度/词/频率三元组。
 func encodeSpellingFile(spellings []spellingEntry) []byte {
 	entries := make([]spellingEntry, 0, len(spellings))
 	for _, e := range spellings {
@@ -2538,6 +2632,7 @@ func encodeSpellingFile(spellings []spellingEntry) []byte {
 // encodeSynonymsFile serialises the synonym table: magic, term count, then
 // per term its length/bytes, synonym count, and sorted synonyms.  Terms with
 // an empty synonym set are omitted.
+// encodeSynonymsFile 序列化同义词表：magic、词项数量，然后对每个词项依次写入其长度/字节、同义词数量以及排序后的同义词。同义词集合为空的词项会被省略。
 func encodeSynonymsFile(synonyms map[string]map[string]bool) []byte {
 	type termSynonyms struct {
 		term string
@@ -2578,6 +2673,7 @@ func loadSpellingFile(path string) (map[string]uint32, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Generations written by older versions have no spelling file.
+			// 旧版本写出的 generation 没有拼写文件。
 			return make(map[string]uint32), nil
 		}
 		return nil, newError("DatabaseError", "cannot read %s: %v", path, err)
@@ -2622,6 +2718,7 @@ func loadSynonymsFile(path string) (map[string]map[string]bool, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Generations written by older versions have no synonym file.
+			// 旧版本写出的 generation 没有同义词文件。
 			return make(map[string]map[string]bool), nil
 		}
 		return nil, newError("DatabaseError", "cannot read %s: %v", path, err)
@@ -2792,6 +2889,7 @@ func decodeDocLens(data []byte) ([]uint32, error) {
 // openDocTermsFile opens a generation's docterms file and reads its
 // per-document location index.  A missing file (an older generation) returns
 // (nil, nil, nil) so callers can fall back to scanning all terms.
+// openDocTermsFile 打开某个 generation 的 docterms 文件并读取其逐文档位置索引。文件缺失（较旧的 generation）时返回 (nil, nil, nil)，以便调用方回退到扫描全部词项。
 func openDocTermsFile(path string) (*os.File, []docLocation, error) {
 	f, err := os.Open(path)
 	if err != nil {

@@ -1,5 +1,7 @@
 // Command basic indexes a tiny corpus into a temporary Xapian database and
 // runs a few representative queries, printing ranked results.
+// basic 命令将一个小型语料库索引到临时 Xapian 数据库，
+// 并运行若干有代表性的查询，打印排序后的结果。
 package main
 
 import (
@@ -52,7 +54,7 @@ func main() {
 			log.Fatal(err)
 		}
 		index(doc, fmt.Sprintf("%d. %s — %s", i+1, c.title, c.body), c.terms...)
-		if err := doc.AddValue(0, c.title); err != nil { // slot 0: title (values are strings in Xapian 2.x)
+		if err := doc.AddValue(0, c.title); err != nil { // slot 0: title (values are strings in Xapian 2.x)（中文：槽位 0 存放标题（Xapian 2.x 中的值都是字符串））
 			log.Fatal(err)
 		}
 		id, err := db.AddDocument(doc)
@@ -70,6 +72,7 @@ func main() {
 	db.Close()
 
 	// --- search phase: fresh read-only handle, like a separate process -----
+	// --- 搜索阶段：全新只读句柄，如同独立进程 -----
 	rdb, err := xapian.Open(dbPath)
 	if err != nil {
 		log.Fatal(err)

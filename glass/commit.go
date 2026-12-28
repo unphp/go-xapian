@@ -7,6 +7,12 @@
 // glass_termlisttable.cc (set_termlist), glass_version.cc (write) and
 // api/database.cc (the commit's failure handling).  The pending changes
 // themselves live in inverter.go, postlist_merge.go and valuewriter.go.
+// 移植自 xapian-core 2.2.1：backends/glass/glass_database.cc
+// （GlassWritableDatabase::commit、flush_postlist_changes、apply、
+// add_document_、delete_document、replace_document、cancel），
+// glass_termlisttable.cc（set_termlist）、glass_version.cc（write）以及
+// api/database.cc（提交失败处理）。待处理的变更本身位于 inverter.go、
+// postlist_merge.go 和 valuewriter.go 中。
 
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -29,6 +35,13 @@ import (
 // replaced per document; value statistics and the version statistics are
 // updated.
 // Commit atomically applies the staged changes (GlassDatabase::apply).
+// Commit 以原子方式应用所有暂存的变更并写入新的修订号。
+//
+// 索引维护遵循 GlassWritableDatabase：每个受影响的倒排表就地更新
+// （只有包含变更文档的块被重写，采用 libxapian 的块布局和 2000 字节块规则）；
+// 文档长度列表（空词的倒排表）同样维护；词表、位置、文档数据和值流按文档
+// 替换；值统计和版本统计随之更新。
+// Commit 原子地应用暂存的变更（GlassDatabase::apply）。
 func (db *DB) Commit() (err error) {
 	if db.closed {
 		return ErrClosed
@@ -37,6 +50,8 @@ func (db *DB) Commit() (err error) {
 		if err != nil {
 			// modifications_failed(): cancel every table and the version
 			// file so a failed commit leaves no partial state behind.
+			// modifications_failed()：取消每张表和版本文件，使失败的提交
+			// 不留下任何部分状态。
 			db.rollback()
 		}
 	}()
@@ -48,6 +63,10 @@ func (db *DB) Commit() (err error) {
 // manager exactly as the native add_document_ / replace_document /
 // delete_document do at call time, then flushed into the tables and the
 // revision is written.
+// commit 是 GlassWritableDatabase::commit() → flush_postlist_changes() →
+// apply()：暂存的文档按原生 add_document_ / replace_document /
+// delete_document 在调用时的做法原样回放到 Inverter 和值管理器中，然后
+// 刷入各表并写入修订号。
 func (db *DB) commit() error {
 	if db.closed {
 		return ErrClosed
@@ -55,6 +74,7 @@ func (db *DB) commit() error {
 	if !db.HasChanges() {
 		// A commit with no modifications does nothing — no new revision, no
 		// changeset.
+		// 没有修改的提交什么也不做——不产生新修订号，也不产生变更集。
 		return nil
 	}
 	newRev := db.baseRev + 1
@@ -80,6 +100,12 @@ func (db *DB) commit() error {
 	// delete_document).  A document that is deleted and staged again is
 	// handled by the deletion here and added afresh below, as the native
 	// calls would.
+	// value_stats 需要每个被触及槽位的当前统计；值管理器在首次使用时读取
+	// 它们（get_value_stats）。
+	//
+	// 删除的文档，按 docid 顺序（GlassWritableDatabase::delete_document）。
+	// 先删除后又重新暂存的文档由这里的删除处理，然后在下面重新添加，正如
+	// 原生调用所做的那样。
 	deleted := make([]uint32, 0, len(db.deleted))
 	for did := range db.deleted {
 		deleted = append(deleted, did)
@@ -87,6 +113,7 @@ func (db *DB) commit() error {
 	sort.Slice(deleted, func(i, j int) bool { return deleted[i] < deleted[j] })
 	for _, did := range deleted {
 		// docdata_table.delete_document_data(did)
+		// docdata_table.delete_document_data(did)：删除文档数据表中该文档的数据。
 		if err := docdata.Delete(DocDataKey(did)); err != nil {
 			return err
 		}
@@ -96,6 +123,7 @@ func (db *DB) commit() error {
 		old, err := db.readDoc(did)
 		if err == nil {
 			// version_file.delete_document(termlist.get_doclength())
+			// version_file.delete_document(termlist.get_doclength())：从版本统计中删除该文档（按其词表记录的文档长度）。
 			version.deleteDocument(uint64(old.rec.DocLen))
 			for _, tp := range old.terms {
 				inv.DeletePositionlist(did, tp.Term)
@@ -104,6 +132,7 @@ func (db *DB) commit() error {
 		}
 		// termlist_table.delete_termlist(did): the termlist and the used
 		// slots entry.
+		// termlist_table.delete_termlist(did)：删除词表以及已用槽位条目。
 		if err := termlist.Delete(TermlistKey(did)); err != nil {
 			return err
 		}
@@ -114,6 +143,7 @@ func (db *DB) commit() error {
 	}
 
 	// Added and replaced documents, in docid order.
+	// 新增和替换的文档，按 docid 顺序。
 	ids := make([]uint32, 0, len(db.docs))
 	for did := range db.docs {
 		ids = append(ids, did)
@@ -124,6 +154,8 @@ func (db *DB) commit() error {
 		// The document's terms as Xapian::Document::termlist_begin() sees
 		// them: sorted, a term listed twice has its wdfs added and its
 		// positions concatenated (sorted, without duplicates).
+		// Xapian::Document::termlist_begin() 所见的文档词项：已排序；
+		// 重复出现的词，其 wdf 相加，位置拼接（排序且去重）。
 		tp := append([]termPosting(nil), sd.terms...)
 		sort.Slice(tp, func(i, j int) bool { return tp[i].Term < tp[j].Term })
 		tl := tlBuf[:0]
@@ -163,6 +195,7 @@ func (db *DB) commit() error {
 		tlBuf = tl[:0]
 		sd.rec.DocLen = newDoclen
 		// The document's values in ascending slot order.
+		// 文档的值，按槽位升序。
 		var vals []SlotValue
 		for slot := range sd.rec.Values {
 			vals = append(vals, SlotValue{Slot: slot, Value: sd.rec.Values[slot]})
@@ -174,6 +207,8 @@ func (db *DB) commit() error {
 		if _, wasDeleted := db.deleted[did]; wasDeleted || !replacing {
 			// GlassWritableDatabase::add_document_.
 			// docdata_table.replace_document_data(did, document.get_data())
+			// GlassWritableDatabase::add_document_。
+			// docdata_table.replace_document_data(did, document.get_data())：写入文档数据。
 			if sd.rec.Data != "" {
 				if err := docdata.Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
 					return err
@@ -186,6 +221,7 @@ func (db *DB) commit() error {
 			}
 			for _, e := range tl {
 				// version_file.check_wdf(wdf)
+				// version_file.check_wdf(wdf)：抬高 wdf 上界。
 				version.checkWdf(e.Wdf)
 				inv.AddPosting(did, e.Term, e.Wdf)
 				if err := inv.SetPositionlist(position, did, e.Term, positions[e.Term], false); err != nil {
@@ -202,6 +238,8 @@ func (db *DB) commit() error {
 
 		// GlassWritableDatabase::replace_document for a document that
 		// exists: merge the old and new term lists term by term.
+		// 已存在文档的 GlassWritableDatabase::replace_document：
+		// 逐词合并旧词表和新词表。
 		posModified := true
 		oldDoclen := old.rec.DocLen
 		version.deleteDocument(uint64(oldDoclen))
@@ -263,6 +301,7 @@ func (db *DB) commit() error {
 		version.addDoc(newDoclen2)
 		sd.rec.DocLen = newDoclen2
 		// Update the document data.
+		// 更新文档数据。
 		if sd.rec.Data != "" {
 			if err := docdata.Set(DocDataKey(did), []byte(sd.rec.Data)); err != nil {
 				return err
@@ -271,6 +310,7 @@ func (db *DB) commit() error {
 			return err
 		}
 		// Replace the values.
+		// 替换值。
 		if err := values.ReplaceDocument(did, vals); err != nil {
 			return err
 		}
@@ -279,6 +319,9 @@ func (db *DB) commit() error {
 
 	// flush_postlist_changes(): inverter.flush(postlist_table);
 	// inverter.flush_pos_lists(position_table).
+	// flush_postlist_changes()：调用 inverter.flush(postlist_table)；
+	// 再调用 inverter.flush_pos_lists(position_table)，把倒排表和位置列表
+	// 的变更刷入各自的数据表。
 	if err := inv.Flush(postlist); err != nil {
 		return err
 	}
@@ -288,6 +331,9 @@ func (db *DB) commit() error {
 	// apply(): value_manager.set_value_stats(value_stats);
 	// GlassDatabase::apply(): value_manager.merge_changes() and the
 	// other tables' pending changes.
+	// apply()：value_manager.set_value_stats(value_stats)；
+	// GlassDatabase::apply()：value_manager.merge_changes() 以及其他表的
+	// 待处理变更。
 	if err := values.SetValueStats(); err != nil {
 		return err
 	}
@@ -305,6 +351,7 @@ func (db *DB) commit() error {
 		}
 	}
 	// Metadata lives in the postlist table under 00 c0 <key>.
+	// 元数据存放在倒排表中，键前缀为 00 c0 <key>。
 	for k, v := range db.meta {
 		if v == "" {
 			if err := postlist.Delete(MetadataKey(k)); err != nil {
@@ -319,28 +366,37 @@ func (db *DB) commit() error {
 }
 
 // setTermlist is GlassTermListTable::set_termlist.
+// setTermlist 是 GlassTermListTable::set_termlist。
 func (db *DB) setTermlist(did uint32, entries []TermListEntry, doclen uint32) error {
 	if len(entries) == 0 {
 		// doclen is sum(wdf) so is zero with no terms.
+		// doclen 是 sum(wdf)，因此没有词时为零。
 		return db.writers[Termlist].Set(TermlistKey(did), nil)
 	}
 	return db.writers[Termlist].Set(TermlistKey(did), EncodeTermList(doclen, entries))
 }
 
 // tlBuf is the commit's reusable termlist scratch.
+// tlBuf 是提交过程可复用的词表临时缓冲区。
 var tlBuf []TermListEntry
 
 // valueTrace, when set, receives every value stream chunk written (a
 // debugging aid kept for the tests).
+// valueTrace 在设置后接收每个写入的值流块（保留给测试使用的调试辅助）。
 var valueTrace func(string)
 
 // rollback discards every uncommitted modification (GlassWritableDatabase's
 // modifications_failed): the B-trees are reopened at the last committed
 // revision, the staged documents and statistics are dropped and a partially
 // written changeset is removed.
+// rollback 丢弃所有未提交的修改（GlassWritableDatabase 的
+// modifications_failed）：B 树在最后一次提交的修订号处重新打开，暂存的
+// 文档和统计被丢弃，写了一半的变更集被删除。
 func (db *DB) rollback() {
 	// The changeset is buffered until finishChangeset, so dropping it is
 	// enough; a stale temporary file is removed too.
+	// 变更集在 finishChangeset 之前一直是缓冲的，因此丢弃它就够了；
+	// 同时也会删除遗留的临时文件。
 	db.changes = nil
 	tmp := filepath.Join(db.dir, fmt.Sprintf("changes%dtmp", db.baseRev))
 	os.Remove(tmp)
@@ -357,6 +413,8 @@ func (db *DB) rollback() {
 
 // readPostingListWriter reads a posting list through a Writer's uncommitted
 // view, following continuation chunks.
+// readPostingListWriter 通过 Writer 的未提交视图读取倒排表，并沿续接块
+// 前进。
 func readPostingListWriter(w *Writer, term string) (*PostingList, error) {
 	pl := &PostingList{}
 	found, err := w.find(PostlistKey(term), 1)
@@ -369,7 +427,7 @@ func readPostingListWriter(w *Writer, term string) (*PostingList, error) {
 	}
 	r := NewReader(tag)
 	if len(tag) == 5 && tag[0] == 0 && tag[1] == 0 && tag[2] == 0 {
-		return pl, nil // libxapian's empty doclen-list placeholder
+		return pl, nil // libxapian's empty doclen-list placeholder（中文：libxapian 的空文档长度列表占位项）
 	}
 	pl.TermFreq = uint32(r.Uint())
 	pl.CollectionFreq = r.Uint()
@@ -381,6 +439,7 @@ func readPostingListWriter(w *Writer, term string) (*PostingList, error) {
 	}
 	// Continuation chunks are keyed term + first did; walk the keys that
 	// immediately follow the first chunk and share the term.
+	// 续接块以 term + 首个 did 为键；遍历紧跟第一个块、且 term 相同的键。
 	for !isLast {
 		key, err := w.nextKey()
 		if err != nil || key == nil {
@@ -406,6 +465,8 @@ func readPostingListWriter(w *Writer, term string) (*PostingList, error) {
 // tagAtCursor returns a copy of the full tag under the write cursor.  The
 // copy keeps callers that append to or mutate the returned bytes (including
 // the exported Writer.Tag) from touching a block image.
+// tagAtCursor 返回写游标下完整 tag 的副本。该副本避免对返回字节做追加
+// 或修改的调用方（包括导出的 Writer.Tag）改到块镜像。
 func (w *Writer) tagAtCursor() ([]byte, error) {
 	tag, _, err := w.tagAtCursorInto(nil)
 	if err != nil || tag == nil {
@@ -422,10 +483,16 @@ func (w *Writer) tagAtCursor() ([]byte, error) {
 // continuation component (find() stops on the last item <= the key, which
 // for a multi-component tag is its last component): the key is re-found so
 // the tag is read from its first component, like GlassCursor::read_tag.
+// tagAtCursorInto 返回写游标下的完整 tag。已提交块中单组件、未压缩的 tag
+// 以指向该块的视图返回（已提交块不可变：任何修改都会复制进 dirty map）；
+// 否则把 tag 字节追加到 buf 并返回扩展后的缓冲区。游标可能停在续接组件上
+// （find() 停在最后一个 <= 键的条目，对多组件 tag 来说就是它的最后一个
+// 组件）：此时会重新查找该键，使 tag 从其第一个组件开始读取，正如
+// GlassCursor::read_tag。
 func (w *Writer) tagAtCursorInto(buf []byte) (tag []byte, newBuf []byte, err error) {
 	if it := leafItemAt(w.stack[0].p, w.stack[0].c); !it.firstComponent() {
 		if !it.hasComponentField() {
-			return nil, buf, nil // the null-key entry carries no tag
+			return nil, buf, nil // the null-key entry carries no tag（中文：null 键条目不带 tag）
 		}
 		found, err := w.find(it.key, 1)
 		if err != nil {
@@ -463,11 +530,13 @@ func (w *Writer) tagAtCursorInto(buf []byte) (tag []byte, newBuf []byte, err err
 
 // applySpellings updates the spelling dictionary: the 'W' word-frequency
 // entries and the prefix-compressed fragment word lists.
+// applySpellings 更新拼写词典：'W' 词频条目和前缀压缩的片段词列表。
 func (db *DB) applySpellings() error {
 	w := db.writers[Spelling]
 	words := map[string]uint32{}
 	var oldFrags [][]byte
 	// Scan the current (uncommitted) table through the write view.
+	// 通过写视图扫描当前（未提交的）表。
 	if _, err := w.FindGE(nil); err != nil {
 		return err
 	}
@@ -494,6 +563,8 @@ func (db *DB) applySpellings() error {
 		if len(word) <= 1 {
 			// GlassSpellingTable::add_word/remove_word ignore words of
 			// at most one character.
+			// GlassSpellingTable::add_word/remove_word 忽略长度不超过一个
+			// 字符的词。
 			continue
 		}
 		nf := int64(words[word]) + d
@@ -548,6 +619,8 @@ func (db *DB) applySpellings() error {
 
 // spellingWordFragments returns the glass spelling-table fragment keys of a
 // word (glass_spelling.cc toggle_word).
+// spellingWordFragments 返回一个词的 glass 拼写表片段键
+// （glass_spelling.cc toggle_word）。
 func spellingWordFragments(word string) map[string]struct{} {
 	out := map[string]struct{}{}
 	n := len(word)
@@ -565,6 +638,7 @@ func spellingWordFragments(word string) map[string]struct{} {
 }
 
 // applySynonyms applies staged synonym operations.
+// applySynonyms 应用暂存的同义词操作。
 func (db *DB) applySynonyms() error {
 	w := db.writers[Synonym]
 	sets := map[string]map[string]bool{}
@@ -615,10 +689,14 @@ func (db *DB) applySynonyms() error {
 
 // nonLazyTables are the tables libxapian creates eagerly: their files exist
 // even while the table is empty.  The other four are created on first use.
+// nonLazyTables 是 libxapian 急切创建的表：即使表为空，其文件也存在。
+// 其余四张表在首次使用时创建。
 var nonLazyTables = [...]int{Postlist, Termlist}
 
 // ensureTableFile makes sure a table's file exists when the table is empty
 // (the non-lazy tables always have a file, even a zero-byte one).
+// ensureTableFile 确保表为空时其文件也存在（非惰性表始终有文件，哪怕是
+// 零字节文件）。
 func ensureTableFile(dir string, id int) error {
 	path := filepath.Join(dir, TableFiles[id]+".glass")
 	if _, err := os.Stat(path); err == nil {
@@ -634,6 +712,8 @@ func ensureTableFile(dir string, id int) error {
 // writeInitialVersion writes the revision-0 version file and the files of
 // the tables libxapian creates eagerly, so DB_CREATE leaves a database that
 // libxapian can open before the first commit.
+// writeInitialVersion 写入修订号 0 的版本文件以及 libxapian 急切创建的表
+// 的文件，使 DB_CREATE 留下的数据库在首次提交之前就能被 libxapian 打开。
 func (db *DB) writeInitialVersion() error {
 	for _, id := range nonLazyTables {
 		if err := ensureTableFile(db.dir, id); err != nil {
@@ -660,6 +740,7 @@ func (db *DB) writeInitialVersion() error {
 }
 
 // writeRevision commits the tables and installs the new version file.
+// writeRevision 提交各表并安装新的版本文件。
 func (db *DB) writeRevision() error {
 	newRev := db.baseRev + 1
 	for id := range db.writers {
@@ -687,6 +768,12 @@ func (db *DB) writeRevision() error {
 	// but the non-lazy tables (postlist, termlist) always have a file, even
 	// when empty; make sure one exists for databases created before this was
 	// enforced on creation.
+	// GlassVersion::sync 是 libxapian 的提交点：只有版本文件被同步
+	// （io_sync(fd_to_close)）；表文件从不单独同步，它们在版本文件之前
+	// 写出（GlassVersion::write，然后 rename）。
+	// libxapian 只在惰性表有内容后才创建表文件，但非惰性表（postlist、
+	// termlist）始终有文件，即使为空；对于在此规则于创建时强制之前创建的
+	// 数据库，也要确保该文件存在。
 	for _, id := range nonLazyTables {
 		if roots[id].FakeRoot {
 			if err := ensureTableFile(db.dir, id); err != nil {
@@ -719,4 +806,6 @@ func (db *DB) writeRevision() error {
 
 // SetValueTrace installs a diagnostic hook for the value-stream updater
 // (tests and verification tools only; nil disables it).
+// SetValueTrace 为值流更新器安装一个诊断钩子（仅用于测试和验证工具；
+// nil 表示禁用）。
 func SetValueTrace(fn func(string)) { valueTrace = fn }

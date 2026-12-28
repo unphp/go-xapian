@@ -7,6 +7,9 @@ package xapian
 //
 //	XAPIAN_DIFF_MODE=build XAPIAN_DIFF_DB=/tmp/db XAPIAN_DIFF_QUERIES=/tmp/q.txt go test -run TestXapianDifferential
 //	XAPIAN_DIFF_MODE=run   XAPIAN_DIFF_DB=/tmp/db XAPIAN_DIFF_QUERIES=/tmp/q.txt XAPIAN_DIFF_OUT=/tmp/go.txt go test -run TestXapianDifferential
+// 针对 libxapian 的差分测试框架：构建一个确定性的 glass 语料库并运行一个
+// 查询语料库，以与原生参考工具相同的文本格式写出结果，以便对两个输出进行
+// diff。除非设置了 XAPIAN_DIFF_OUT，否则跳过（见 docs/TECHNICAL.md §8）。
 
 import (
 	"bufio"
@@ -28,6 +31,8 @@ func diffDescribe(n *queryNode) string {
 	term := func(t string) string {
 		// Xapian's description_append: no quoting, only \xNN escapes for
 		// control characters, backslash and DEL.
+		// Xapian 的 description_append：不加引号，只对控制字符、反斜杠和 DEL
+		// 使用 \xNN 转义。
 		if t == "" {
 			return "<alldocuments>"
 		}
@@ -36,6 +41,7 @@ func diffDescribe(n *queryNode) string {
 			r, size := utf8.DecodeRuneInString(t[i:])
 			if r == utf8.RuneError && size == 1 {
 				// Invalid byte (strict_deref yields it with the top bit set).
+				// 无效字节（strict_deref 会以最高位被置位的形式返回它）。
 				fmt.Fprintf(&b, "\\x%02x", t[i])
 				i++
 				continue
@@ -104,6 +110,8 @@ func diffDescribe(n *queryNode) string {
 	case OpWildcard:
 		// Right truncation carries a trailing '*' in this package's nodes;
 		// libxapian's description omits it (Query(OP_WILDCARD, "run") = "run*").
+		// 右截断在本包的节点中带有一个尾随 '*'；libxapian 的描述会省略它
+		// （Query(OP_WILDCARD, "run") = "run*"）。
 		pat := n.term
 		if strings.HasSuffix(pat, "*") && !strings.ContainsAny(pat[:len(pat)-1], "*?") {
 			pat = pat[:len(pat)-1]
@@ -150,12 +158,17 @@ func TestXapianDifferential(t *testing.T) {
 		// XAPIAN_DIFF_DB=<src>: XAPIAN_SPLIT=<a>,<b>: copy the source's
 		// documents (data, values, terms with wdf and positions) into two
 		// glass shards, every third document going to the second.
+		// XAPIAN_DIFF_DB=<src>：XAPIAN_SPLIT=<a>,<b>：将源数据库的文档（数据、
+		// 值、带 wdf 和位置的词项）复制到两个 glass 分片中，每第三个文档进入
+		// 第二个分片。
 		diffSplitCorpus(t, os.Getenv("XAPIAN_DIFF_DB"), strings.Split(os.Getenv("XAPIAN_SPLIT"), ","))
 	}
 }
 
 // diffNatCheck runs the native xapian-check on dbdir after stage and logs
 // a summary (a debugging aid while porting the write side).
+// diffNatCheck 在 stage 之后对 dbdir 运行原生 xapian-check 并记录摘要（移植
+// 写侧时的调试辅助）。
 func diffNatCheck(t *testing.T, dbdir string, stage int) {
 	out, err := exec.Command("/data/work/xapian/xapian-verify/native-tools/xapian-check", dbdir).CombinedOutput()
 	var bad []string
@@ -175,6 +188,8 @@ func diffNatCheck(t *testing.T, dbdir string, stage int) {
 
 // diffSplitCorpus copies a glass database into two shards so that a
 // multi-database can be compared with libxapian's add_database.
+// diffSplitCorpus 将 glass 数据库复制到两个分片，以便将多数据库与 libxapian
+// 的 add_database 进行比较。
 func diffSplitCorpus(t *testing.T, src string, dsts []string) {
 	if len(dsts) != 2 {
 		t.Fatal("XAPIAN_SPLIT must list two directories")
@@ -263,6 +278,10 @@ var diffCjk = []string{
 // diffOpenDatabase opens one glass database, or several combined with
 // AddDatabase when dbdir is a colon-separated list (the harness's multi-
 // database mode, mirroring Xapian::Database::add_database).
+// diffVocab 是一份包含大量词形变化的固定词表，以便词干化和
+// diffOpenDatabase 打开一个 glass 数据库，或者当 dbdir 是冒号分隔的列表时，
+// 打开用 AddDatabase 组合的多个数据库（该框架的多数据库模式，对应
+// Xapian::Database::add_database）。
 func diffOpenDatabase(dbdir string) (*Database, error) {
 	dirs := strings.Split(dbdir, ":")
 	if len(dirs) == 1 {
@@ -287,6 +306,7 @@ func diffOpenDatabase(dbdir string) (*Database, error) {
 }
 
 // phrases are exercised deterministically on both sides.
+// 短语在两侧都被确定性地演练。
 var diffVocab = strings.Fields(`
 running runs run runner study studies studying happy happiness search searching engine engines
 index indexing database query queries rank ranking relevance term terms weight weighting letter letters
@@ -1622,6 +1642,8 @@ func diffBuildCorpus(t *testing.T, dbdir, queries string) {
 	// The base query set is written only when the file does not exist yet:
 	// the file in diffwork/ also carries later additions (T11's 65 wildcard
 	// vectors) that are not generated here.
+	// 基础查询集仅在文件尚不存在时写入：diffwork/ 中的文件还包含后来追加的
+	// 内容（T11 的 65 条通配符向量），这些内容不在此处生成。
 	if _, err := os.Stat(queries); err != nil {
 		if err := os.WriteFile(queries, []byte(strings.Join(diffQueries(), "\n")+"\n"), 0644); err != nil {
 			t.Fatal(err)
@@ -1735,6 +1757,7 @@ func diffRunCorpus(t *testing.T, dbdir, queries, outPath string) {
 		flags := diffFlagsFor(fs)
 		if mode == 2 {
 			// qdiff.cc adds FLAG_SPELLING_CORRECTION in CORR mode.
+			// qdiff.cc 在 CORR 模式下会加上 FLAG_SPELLING_CORRECTION。
 			flags |= FlagSpellingCorrection
 		}
 		query, err := qp.Parse(q, flags)

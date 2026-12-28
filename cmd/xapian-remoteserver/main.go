@@ -16,6 +16,21 @@
 //
 // Ported from xapian-core 2.2.1: bin/xapian-tcpsrv.cc / net/remotetcpserver.cc.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// xapian-remoteserver 命令向远程客户端提供一个纯 Go 的 Xapian 数据库服务。
+// 默认使用本包自己的 net/rpc 协议（即 OpenRemoteTCP 与 OpenRemoteProg 的服务端）。
+// 带 -xapian 时使用 Xapian 自有的远程协议（版本 47），这样原生 Xapian 客户端
+// （Xapian::Remote::open、xapian-tcpsrv 客户端）以及 OpenRemoteXapian 都能使用它；
+// 此模式对应 xapian-progsrv / xapian-tcpsrv。
+//
+// 用法：
+//
+// 	xapian-remoteserver -db /path/to/db              # 通过 stdio 服务一个客户端（net/rpc）
+// 	xapian-remoteserver -db /path/to/db -tcp :12345  # TCP 服务（net/rpc）
+// 	xapian-remoteserver -db /path/to/db -xapian                       # stdio，Xapian 协议
+// 	xapian-remoteserver -db /path/to/db -xapian -tcp :12345           # TCP，Xapian 协议
+// 	xapian-remoteserver -db /path/to/db -xapian -tcp :12345 -writable # 接受远程写入
+//
+// 移植自 xapian-core 2.2.1：bin/xapian-tcpsrv.cc / net/remotetcpserver.cc。
 
 package main
 

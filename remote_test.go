@@ -85,6 +85,8 @@ func testRemoteHandle(t *testing.T, rdb *Database) {
 		t.Fatalf("remote missing doc error = %v, want DocNotFoundError", err)
 	}
 	// Query through the remote storage.
+	//
+	// 通过远程存储执行查询。
 	qp, _ := NewQueryParser()
 	defer qp.Close()
 	qp.SetDatabase(rdb)
@@ -113,6 +115,8 @@ func testRemoteHandle(t *testing.T, rdb *Database) {
 		t.Fatalf("remote synonyms = %v, %v", syns, err)
 	}
 	// Read-only enforcement.
+	//
+	// 只读性检查。
 	if err := rdb.AddSpelling("x"); err != ErrReadOnly {
 		t.Fatalf("remote AddSpelling = %v, want ErrReadOnly", err)
 	}
@@ -188,6 +192,9 @@ func TestRemoteProg(t *testing.T) {
 
 // TestRemoteHelperProcess is not a normal test: when GO_WANT_REMOTE_HELPER=1
 // it acts as the stdio server process spawned by OpenRemoteProg.
+//
+// TestRemoteHelperProcess 不是普通测试：当 GO_WANT_REMOTE_HELPER=1 时，
+// 它充当由 OpenRemoteProg 启动的 stdio 服务器进程。
 func TestRemoteHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_REMOTE_HELPER") != "1" {
 		return

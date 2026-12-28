@@ -7,6 +7,8 @@ import (
 
 // buildPostlistTestDB writes a database whose postlists span several chunks
 // (block size 2048) with gaps, and returns its postlist table.
+// buildPostlistTestDB 写入一个倒排表跨越多个块（块大小 2048）且带
+// 间隙的数据库，并返回其倒排表。
 func buildPostlistTestDB(t *testing.T) (*Table, *Version, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "postlist.glass")
@@ -55,6 +57,9 @@ func recoverPostlist(t *testing.T) {
 // TestPostListNextMatchesReadPostingList: sequential Next() over every term
 // (including the doclen list) yields exactly the entries ReadPostingList
 // decodes.
+// TestPostListNextMatchesReadPostingList：对每个词项（包括 doclen
+// 列表）顺序调用 Next()，得到的条目与 ReadPostingList 解码出的
+// 完全一致。
 func TestPostListNextMatchesReadPostingList(t *testing.T) {
 	tb, _, _ := buildPostlistTestDB(t)
 	for _, term := range []string{"common", "rare", "single", "medium", "missing", ""} {
@@ -96,6 +101,8 @@ func TestPostListNextMatchesReadPostingList(t *testing.T) {
 // TestPostListSkipTo: skip_to every docid lands on the same entry a binary
 // search over the decoded list gives, from a fresh list and from a list that
 // was already advanced.
+// TestPostListSkipTo：对每个 docid 执行 skip_to 都落在对解码后列表
+// 二分查找得到的同一条目上，无论是从新列表还是从已推进的列表开始。
 func TestPostListSkipTo(t *testing.T) {
 	tb, _, _ := buildPostlistTestDB(t)
 	for _, term := range []string{"common", "rare", "medium", "single", "missing"} {
@@ -134,6 +141,7 @@ func TestPostListSkipTo(t *testing.T) {
 			}()
 		}
 		// skip_to from a list already advanced past the target must not move back
+		// 从已推进到超过目标位置的列表执行 skip_to 不得回退。
 		if len(pl.Entries) > 3 {
 			func() {
 				defer recoverPostlist(t)
@@ -157,6 +165,8 @@ func TestPostListSkipTo(t *testing.T) {
 
 // TestPostListJumpToDoclengths: the doclen list (term "") looked up by
 // docid, forwards, backwards and for deleted documents.
+// TestPostListJumpToDoclengths：按 docid 查找 doclen 列表（词项 ""），
+// 覆盖向前、向后以及已删除文档。
 func TestPostListJumpToDoclengths(t *testing.T) {
 	tb, v, _ := buildPostlistTestDB(t)
 	all, err := ReadPostingList(tb, "")
@@ -174,6 +184,7 @@ func TestPostListJumpToDoclengths(t *testing.T) {
 		defer recoverPostlist(t)
 		doclens := OpenPostList(tb, nil, "")
 		// forward, backward and interleaved lookups through one cached list
+		// 通过同一个缓存列表进行向前、向后和交错查找。
 		order := []uint32{1, 2, 3, 3000, 10, 1500, 1499, 1, 3001, 11, 23, 22, 24}
 		for _, e := range all.Entries {
 			order = append(order, e.DocID)
@@ -192,6 +203,7 @@ func TestPostListJumpToDoclengths(t *testing.T) {
 }
 
 // TestGetFreqsAndUsedDocIDRange checks the table-level helpers.
+// TestGetFreqsAndUsedDocIDRange 检查表级辅助函数。
 func TestGetFreqsAndUsedDocIDRange(t *testing.T) {
 	tb, _, _ := buildPostlistTestDB(t)
 	for _, term := range []string{"common", "single", "missing"} {
@@ -222,6 +234,8 @@ func TestGetFreqsAndUsedDocIDRange(t *testing.T) {
 	}
 	// Documents 10, 23, ..., 2987, 3000 are deleted, so the last docid in
 	// use is 2999 (the range is the doclen list's, not version LastDocID).
+	// 文档 10、23、……、2987、3000 已删除，因此仍在用的最后一个 docid
+	// 是 2999（该范围取自 doclen 列表，而不是版本中的 LastDocID）。
 	if first != 1 || last != 2999 {
 		t.Fatalf("used docid range %d..%d, want 1..2999", first, last)
 	}

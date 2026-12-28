@@ -2,6 +2,7 @@
 //
 // Original implementation over the glass package's writer; not a port of a
 // libxapian source file.
+// 基于 glass 包写入器的原创实现，并非 libxapian 源文件的移植。
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian
@@ -12,6 +13,10 @@ package xapian
 // processes (one writer at a time, enforced by flintlock).  Reads on this
 // handle see the committed state plus the effects of Commit(); staged but
 // uncommitted documents are not visible to searches until Commit.
+// 基于 libxapian glass 数据库（glass 包的 DB）的可写存储。通过此句柄写入的
+// 文档以 libxapian 可读取的磁盘格式存储，因此该数据库可与原生 Xapian 进程
+// 共享（同时只允许一个写入者，由 flintlock 强制）。此句柄上的读取看到已提交
+// 状态加上 Commit() 的效果；已暂存但未提交的文档在 Commit 之前对搜索不可见。
 
 import (
 	"sort"
@@ -21,9 +26,10 @@ import (
 )
 
 // glassWritableStorage implements storage on a writable glass database.
+// glassWritableStorage 在可写的 glass 数据库上实现 storage。
 type glassWritableStorage struct {
 	db   *glass.DB
-	path string // database directory (per-connection reopen for the wire server)
+	path string // database directory (per-connection reopen for the wire server)（中文：数据库目录（供远程协议服务器按连接重新打开））
 
 	mu sync.RWMutex
 	// readMu serialises concurrent readers of a writable database: the
@@ -31,6 +37,9 @@ type glassWritableStorage struct {
 	// the handle (not the file format) is what makes reads on a writable
 	// database single-threaded.  Readers hold mu.RLock (excluding writers)
 	// and readMu (excluding each other).
+	// readMu 将可写数据库的并发读者串行化：glass 写入器只保留一条游标路径和
+	// 一个可变的块缓存，因此使可写数据库上的读取成为单线程的是句柄（而非
+	// 文件格式）。读者持有 mu.RLock（排他于写入者）和 readMu（读者之间互斥）。
 	readMu    sync.Mutex
 	postCache map[string]*glass.PostingList
 	docCache  map[uint32]*docRecord
@@ -46,6 +55,7 @@ var _ positionLister = (*glassWritableStorage)(nil)
 var _ extraStorage = (*glassWritableStorage)(nil)
 
 // openGlassWritableStorage opens (or creates) dir as a writable glass database.
+// openGlassWritableStorage 将 dir 打开（或创建）为可写 glass 数据库。
 func openGlassWritableStorage(path string, create bool) (storage, error) {
 	if glass.IsSingleFile(path) {
 		return nil, newError("DatabaseLockError",
@@ -60,6 +70,7 @@ func openGlassWritableStorage(path string, create bool) (storage, error) {
 }
 
 // mapGlassError converts glass package errors to Xapian error types.
+// mapGlassError 将 glass 包的错误转换为 Xapian 错误类型。
 func mapGlassError(err error) error {
 	if err == nil {
 		return nil
@@ -91,8 +102,10 @@ func contains(s, sub string) bool {
 }
 
 // ---------- statistics ----------
+// ---------- 统计 ----------
 
 // refresh loads the live document list and lengths once per committed state.
+// refresh 每个已提交状态只加载一次活跃文档列表和长度。
 func (g *glassWritableStorage) refresh() {
 	if g.docLens != nil {
 		return
@@ -154,6 +167,7 @@ func (g *glassWritableStorage) AvgDocLen() float64 {
 }
 
 // ---------- reads ----------
+// ---------- 读取 ----------
 
 func (g *glassWritableStorage) TermInfo(term string) (termInfo, bool) {
 	g.mu.RLock()
@@ -182,6 +196,7 @@ func (g *glassWritableStorage) AllTerms() []string {
 }
 
 // PostingsNoPos returns postings without the per-document position lookups.
+// PostingsNoPos 返回倒排表，不做逐文档的位置查找。
 func (g *glassWritableStorage) PostingsNoPos(term string) ([]posting, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -200,6 +215,8 @@ func (g *glassWritableStorage) PostingsNoPos(term string) ([]posting, error) {
 
 // cachedPostingList returns term's decoded posting list through postCache
 // (cleared on every commit/rollback), which TermInfo also uses.
+// cachedPostingList 通过 postCache（每次提交/回滚时清空）返回 term 解码后的
+// 倒排表，TermInfo 也使用它。
 func (g *glassWritableStorage) cachedPostingList(term string) (*glass.PostingList, error) {
 	if pl, ok := g.postCache[term]; ok {
 		return pl, nil
@@ -220,6 +237,9 @@ func (g *glassWritableStorage) cachedPostingList(term string) (*glass.PostingLis
 // all reads, so it cannot hand out independent lazy cursors; it still
 // serves the iterator interface so that AND evaluation drives from the
 // shortest list without re-reading positions.
+// slicePostingIter 遍历已解码的倒排表；SkipTo 使用二分查找。可写句柄只有一个
+// 由所有读取共享的 B 树游标，因此无法交出独立的惰性游标；它仍提供迭代器
+// 接口，使 AND 求值从最短的列表出发而不必重新读取位置。
 type slicePostingIter struct {
 	posts []posting
 	i     int
@@ -257,6 +277,7 @@ func (it *slicePostingIter) Close() {}
 
 // PostingsIterators implements postingsIteratorProvider over the cached
 // posting lists (no positions).
+// PostingsIterators 在缓存的倒排表（不含位置）上实现 postingsIteratorProvider。
 func (g *glassWritableStorage) PostingsIterators(terms []string, withPos bool) ([]postingIter, error) {
 	out := make([]postingIter, len(terms))
 	for i, term := range terms {
@@ -271,6 +292,8 @@ func (g *glassWritableStorage) PostingsIterators(terms []string, withPos bool) (
 
 // WdfUpperBound / DocLengthLowerBound expose the glass version statistics.
 // DocLenTable returns all live documents' lengths indexed by docID-1.
+// WdfUpperBound / DocLengthLowerBound 暴露 glass 版本的统计信息。DocLenTable
+// 返回所有活跃文档的长度，以 docID-1 为下标。
 func (g *glassWritableStorage) DocLenTable() []uint32 {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -279,6 +302,8 @@ func (g *glassWritableStorage) DocLenTable() []uint32 {
 	g.refresh()
 	// version.LastDocID also counts deleted and staged documents and is
 	// maintained on add/replace; DB.Stats() would read every document.
+	// version.LastDocID 还会统计已删除和已暂存的文档，并在添加/替换时维护；
+	// DB.Stats() 会读取每个文档。
 	t := make([]uint32, g.db.Version().LastDocID+2)
 	for id, l := range g.docLens {
 		if int(id) < len(t) {
@@ -380,6 +405,7 @@ func (g *glassWritableStorage) Positions(docID uint32, term string) ([]uint32, e
 }
 
 // ---------- writes ----------
+// ---------- 写入 ----------
 
 func toGlassRecord(rec *docRecord, terms []termPosting) (glass.DocRecord, []glass.TermPosting) {
 	values := make(map[uint32]string, len(rec.Values))
@@ -447,6 +473,7 @@ func (g *glassWritableStorage) invalidateLocked() {
 }
 
 // ---------- spelling and synonyms ----------
+// ---------- 拼写和同义词 ----------
 
 func (g *glassWritableStorage) AddSpelling(word string, freqinc uint32) error {
 	g.db.AddSpelling(word, int64(freqinc))
@@ -510,6 +537,7 @@ func (g *glassWritableStorage) SynonymKeys() []string {
 }
 
 // UUID returns the database uuid (glass writable handles).
+// UUID 返回数据库的 uuid（glass 可写句柄）。
 func (g *glassWritableStorage) UUID() string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -517,6 +545,7 @@ func (g *glassWritableStorage) UUID() string {
 }
 
 // Metadata returns a metadata value stored under key.
+// Metadata 返回存储在 key 下的元数据值。
 func (g *glassWritableStorage) Metadata(key string) string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()

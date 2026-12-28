@@ -9,6 +9,10 @@ import (
 // Doc1: apple, banana (color=red); doc2: apple, cherry (color=red);
 // doc3: banana, durian (color=green); doc4: elderberry (color=green);
 // doc5: fig (color=blue).
+// buildFacetDB 创建 ESet 和分面测试使用的五个文档。
+// Doc1：apple、banana（color=red）；doc2：apple、cherry（color=red）；
+// doc3：banana、durian（color=green）；doc4：elderberry（color=green）；
+// doc5：fig（color=blue）。
 func buildFacetDB(t *testing.T) (*Database, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "facet.db")
@@ -97,6 +101,8 @@ func TestESetExpansion(t *testing.T) {
 	}
 	// Weights match Xapian 2.2.1's get_eset() for the same corpus/scheme
 	// (verified against libxapian's default "prob" expansion scheme).
+	// 权重与 Xapian 2.2.1 的 get_eset() 在相同语料/方案下一致
+	// （已对照 libxapian 默认的 "prob" 扩展方案验证）。
 	if w := es.Terms()[0].Weight; w < 1.7296979102713893 || w > 1.7296979102713895 {
 		t.Fatalf("cherry weight = %.17g, want 1.7296979102713894", w)
 	}
@@ -107,6 +113,7 @@ func TestESetExpansion(t *testing.T) {
 		t.Fatalf("EBound = %d, want 2 (query term excluded)", es.EBound())
 	}
 	// Including query terms surfaces apple with the highest weight.
+	// 包含查询词项后，apple 以最高权重出现。
 	es2, err := enq.GetESet(10, rset, WithESetFlags(ExpandIncludeQueryTerms))
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +130,7 @@ func TestESetExpansion(t *testing.T) {
 		t.Fatalf("EBound = %d, want 3", es2.EBound())
 	}
 	// A minimum-weight above every weight yields an empty ESet.
+	// 最小权重高于所有词项权重时，ESet 为空。
 	es3, err := enq.GetESet(10, rset, WithESetMinWeight(1000))
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +140,7 @@ func TestESetExpansion(t *testing.T) {
 		t.Fatalf("ESet with high min weight = %v, want empty", es3.Terms())
 	}
 	// The BO1 scheme must also work and produce non-empty results.
+	// BO1 方案也必须正常工作并产生非空结果。
 	if err := enq.SetExpansionScheme("bo1"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +153,7 @@ func TestESetExpansion(t *testing.T) {
 		t.Fatalf("BO1 ESet len = %d, want 2", es4.Len())
 	}
 	// BO1 weights also match libxapian 2.2.1 for this corpus.
+	// 该语料下的 BO1 权重也与 libxapian 2.2.1 一致。
 	if w := es4.Terms()[0].Weight; w < 2.84799690655494 || w > 2.84799690655496 {
 		t.Fatalf("BO1 cherry weight = %.17g, want 2.84799690655495", w)
 	}
@@ -154,6 +164,7 @@ func TestESetExpansion(t *testing.T) {
 		t.Fatalf("bad scheme error = %v, want InvalidArgumentError", err)
 	}
 	// Empty RSet and zero maxItems produce empty ESets.
+	// 空的 RSet 和 maxItems 为 0 都产生空的 ESet。
 	empty, _ := enq.GetESet(10, NewRSet())
 	if empty.Len() != 0 {
 		t.Fatal("empty RSet produced terms")
@@ -177,6 +188,7 @@ func TestValueCountMatchSpyFacets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Ask for only one hit; the spy must still see all matching documents.
+	// 只请求一个命中；spy 必须仍能看到所有匹配文档。
 	ms, err := enq.GetMSet(0, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +213,7 @@ func TestValueCountMatchSpyFacets(t *testing.T) {
 func TestRSetBasics(t *testing.T) {
 	r := NewRSet()
 	r.AddDocument(5)
-	r.AddDocument(0) // ignored
+	r.AddDocument(0) // ignored（中文：忽略）
 	if r.Size() != 1 || !r.Contains(5) || r.Contains(6) || r.Contains(0) {
 		t.Fatalf("RSet basics failed: size=%d", r.Size())
 	}
@@ -213,6 +225,8 @@ func TestRSetBasics(t *testing.T) {
 
 // TestESetAfterCompaction exercises the base-generation docterms path (the
 // normal layout after automatic compaction), including ESet weights.
+// TestESetAfterCompaction 覆盖基础代 docterms 路径（自动合并后的
+// 常规布局），包括 ESet 权重。
 func TestESetAfterCompaction(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "facet-compact.db")
 	db, err := OpenWritable(dir)
@@ -220,7 +234,7 @@ func TestESetAfterCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	ds := db.st.(*diskStorage)
-	ds.compactDeltaBytes = 1 // force compaction on the first commit
+	ds.compactDeltaBytes = 1 // force compaction on the first commit（中文：强制在首次提交时合并）
 	docs := []struct {
 		terms []string
 		color string

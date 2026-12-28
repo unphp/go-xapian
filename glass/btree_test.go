@@ -14,6 +14,10 @@ import (
 // "golang xapian xapian binding", "xapian search engine library",
 // "golang xapian search", "library engine", "xapian") plus the synonym
 // quick -> fast.
+// 该测试夹具是一个由 libxapian 2.2.1 创建的 glass 数据库，包含六个用
+// TermGenerator 索引的文档（"xapian search engine"、"golang xapian xapian binding"、
+// "xapian search engine library"、"golang xapian search"、"library engine"、"xapian"），
+// 外加同义词 quick -> fast。
 const fixtureDir = "testdata/small"
 
 func openFixture(t *testing.T) (*Version, []*Table) {
@@ -39,6 +43,8 @@ func openFixture(t *testing.T) (*Version, []*Table) {
 
 // entries returns every key/tag pair of a table (including the leading
 // null-key entry glass stores in every non-empty root).
+// entries 返回表中的所有 key/tag 对（包括 glass 在每个非空根中存储的开头
+// null-key 条目）。
 func entries(t *testing.T, tb *Table) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
@@ -172,6 +178,7 @@ func TestDecodePostingLists(t *testing.T) {
 			t.Fatalf("%s: tf=%d cf=%d entries=%v", term, pl.TermFreq, pl.CollectionFreq, pl.Entries)
 		}
 		// Re-encoding must reproduce libxapian's tag byte for byte.
+		// 重新编码必须逐字节重现 libxapian 的 tag。
 		firstKey, firstTag, keys, tags := EncodePostingList(term, pl, 2000)
 		got, found, _ := tables[Postlist].Get(firstKey)
 		if !found || !bytes.Equal(got, firstTag) || len(keys) != 0 || len(tags) != 0 {
@@ -179,6 +186,7 @@ func TestDecodePostingLists(t *testing.T) {
 		}
 	}
 	// The document length list is the posting list of the empty term.
+	// 文档长度列表就是空词的倒排表。
 	dl, err := ReadPostingList(tables[Postlist], "")
 	if err != nil {
 		t.Fatal(err)
@@ -251,6 +259,7 @@ func TestDecodePositions(t *testing.T) {
 	}
 	// Random position lists must round-trip, including the interpolated
 	// interior and the shortened-code ranges.
+	// 随机位置列表必须能往返编解码，包括插值的内部与缩短编码的范围。
 	rng := rand.New(rand.NewSource(7))
 	for n := 2; n < 40; n++ {
 		pos := make([]uint32, n)
@@ -271,6 +280,9 @@ func TestBitStreamAgainstReference(t *testing.T) {
 	// codes exist at width 4, so the middle values 3..7 take 3 bits and the
 	// others take 4.  Eight back-to-back codes therefore take 3 bytes for
 	// 3-bit values and 4 bytes for 4-bit values, which pins the width rule.
+	// 以 outof 11 调用 BitWriter::encode(value, outof)（bitstream.cc）：宽度 4 有
+	// 5 个备用码，因此中间值 3..7 用 3 位，其余用 4 位。连续八个码因而对 3 位值占
+	// 3 字节、对 4 位值占 4 字节，从而固定了宽度规则。
 	for value := uint32(0); value < 11; value++ {
 		want := 4
 		if value >= 3 && value <= 7 {

@@ -6,6 +6,7 @@ import (
 )
 
 // TestHeapDidAgainstSort checks Heap::make/pop/replace against sorting.
+// TestHeapDidAgainstSort 检查 Heap::make/pop/replace 与排序结果是否一致。
 func TestHeapDidAgainstSort(t *testing.T) {
 	rnd := rand.New(rand.NewSource(7))
 	for trial := 0; trial < 300; trial++ {
@@ -17,6 +18,7 @@ func TestHeapDidAgainstSort(t *testing.T) {
 		heapMakeDid(pl)
 		for len(pl) > 0 {
 			// The front is the smallest did.
+			// 堆顶是最小的 did。
 			min := pl[0].did
 			for _, e := range pl {
 				if e.did < min {
@@ -30,6 +32,7 @@ func TestHeapDidAgainstSort(t *testing.T) {
 			pl = pl[:len(pl)-1]
 		}
 		// replace: assign a new front value and sift.
+		// replace：给堆顶赋一个新值并下滤。
 		if n > 3 {
 			pl = make([]postListAndDocID, n)
 			for i := range pl {

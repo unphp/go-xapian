@@ -4,6 +4,8 @@
 // (common/io_utils.h).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// io_sync 在 fdatasync() 不可用时的回退：fsync()
+// （common/io_utils.h）。
 
 //go:build !linux
 

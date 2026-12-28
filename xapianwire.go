@@ -4,6 +4,8 @@
 // Ported from xapian-core 2.2.1: net/remoteserver.cc, net/remotetcpserver.cc, net/remoteconnection.cc, api/remotedatabase.cc.
 // remote protocol server (wire protocol version 47)
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：net/remoteserver.cc、net/remotetcpserver.cc、net/remoteconnection.cc、api/remotedatabase.cc。
+// 远程协议服务端（线路协议版本 47）
 
 package xapian
 
@@ -24,6 +26,23 @@ package xapian
 //   - OpenRemoteXapian: a client so this package can use a native
 //     xapian-progsrv/xapian-tcpsrv, with query evaluation performed by the
 //     server exactly as Xapian's own client does.
+// Xapian 远程线路协议（协议版本 47.0，即 Xapian 2.2.1 的
+// xapian-progsrv / xapian-tcpsrv 与 Xapian::RemoteDatabase 使用的协议）。
+//
+// 分帧：每条消息为 [type:1 字节][length: LEB128 uint][body]。
+// 消息体内部的整数使用 Xapian 的 pack.h 编码：
+//   - pack_uint:        小端 base-128 varint（最高位 = 继续）
+//   - pack_uint_last:   原始小端字节，仅在该消息末尾有效
+//   - pack_string:      pack_uint(length) + 字节
+//   - pack_bool:        '0' 或 '1'
+//   - serialise_double: 8 字节，IEEE-754，小端
+//
+// 本文件提供双向支持：
+//   - ServeXapianWire：一个服务端，使原生 Xapian 客户端（RemoteDatabase）
+//     能够使用纯 Go 数据库；
+//   - OpenRemoteXapian：一个客户端，使本包能够使用原生的
+//     xapian-progsrv/xapian-tcpsrv，查询由服务端求值，
+//     与 Xapian 自带客户端的行为完全一致。
 
 import (
 	"bufio"
@@ -45,6 +64,7 @@ const (
 )
 
 // Message types (client -> server); values match Xapian's message_type enum.
+// 消息类型（客户端 -> 服务端）；取值与 Xapian 的 message_type 枚举一致。
 const (
 	msgAllTerms = iota
 	msgCollFreq
@@ -90,6 +110,7 @@ const (
 )
 
 // Reply types (server -> client); values match Xapian's reply_type enum.
+// 回复类型（服务端 -> 客户端）；取值与 Xapian 的 reply_type 枚举一致。
 const (
 	replyUpdate = iota
 	replyException
@@ -124,6 +145,7 @@ const (
 )
 
 // ---------- pack.h primitives ----------
+// ---------- pack.h 基础原语 ----------
 
 func appendUint(b []byte, v uint64) []byte {
 	for v >= 128 {
@@ -134,6 +156,7 @@ func appendUint(b []byte, v uint64) []byte {
 }
 
 // appendUintLast appends v as raw little-endian bytes (pack_uint_last).
+// appendUintLast 把 v 以原始小端字节追加（pack_uint_last）。
 func appendUintLast(b []byte, v uint64) []byte {
 	for v != 0 {
 		b = append(b, byte(v))
@@ -161,6 +184,7 @@ func appendDouble(b []byte, v float64) []byte {
 }
 
 // wireReader decodes a message body.
+// wireReader 解码消息体。
 type wireReader struct {
 	b   []byte
 	i   int
@@ -199,6 +223,7 @@ func (r *wireReader) uint() uint64 {
 }
 
 // uintLast decodes pack_uint_last: every remaining byte, little-endian.
+// uintLast 解码 pack_uint_last：剩余的所有字节，小端。
 func (r *wireReader) uintLast() uint64 {
 	if r.err != nil {
 		return 0
@@ -278,6 +303,7 @@ func (r *wireReader) rest() []byte {
 }
 
 // ---------- Query serialisation (api/queryinternal.cc) ----------
+// ---------- 查询序列化（api/queryinternal.cc） ----------
 
 const (
 	multiwayAnd  = 0x80 | 0<<3
@@ -299,6 +325,8 @@ var wireMultiwayCodes = map[byte]QueryOp{
 
 // serialiseQuery encodes a query tree the way Xapian::Query::serialise does.
 // A nil tree encodes as an empty string (a null Query), which matches nothing.
+// serialiseQuery 按 Xapian::Query::serialise 的方式编码查询树。
+// nil 树编码为空字符串（空查询），它不匹配任何文档。
 func serialiseQuery(n *queryNode) []byte {
 	if n == nil {
 		return nil
@@ -309,6 +337,7 @@ func serialiseQuery(n *queryNode) []byte {
 		return []byte{0x0f}
 	case opTerm:
 		// Code 1: wqf == 1, position 0.
+		// 编码 1：wqf == 1，位置 0。
 		if len(n.term) == 0 {
 			return []byte{0x0f}
 		}
@@ -327,6 +356,7 @@ func serialiseQuery(n *queryNode) []byte {
 		lo, hi := n.value, n.value2
 		if n.op == OpValueRange && hi == "" && strings.Contains(lo, "..") {
 			// Legacy nodes built by string concatenation.
+			// 由字符串拼接构建的旧式节点。
 			lo, hi, _ = strings.Cut(lo, "..")
 		}
 		slot := byte(15)
@@ -342,6 +372,7 @@ func serialiseQuery(n *queryNode) []byte {
 			b = appendString(b, lo)
 		case OpValueLe:
 			// Encoded as a range with an empty lower bound.
+			// 编码为下界为空的区间。
 			b = append(b, 0x20|slot)
 			if n.slot >= 15 {
 				b = appendUint(b, uint64(n.slot)-15)
@@ -359,11 +390,14 @@ func serialiseQuery(n *queryNode) []byte {
 		return b
 	case OpWildcard:
 		b = append(b, 0x0b)
-		b = appendUint(b, 0) // max_expansion: unlimited
+		b = appendUint(b, 0) // max_expansion: unlimited（中文：max_expansion：无限制）
 		b = append(b, 0, byte(OpOr))
 		// Xapian's QueryParser drops a trailing '*' (the pattern "eng" means
 		// every term starting with "eng"); its server treats a literal '*'
 		// in the pattern as no match, so strip it for the wire.
+		// Xapian 的 QueryParser 会去掉末尾的 '*'（模式 "eng" 表示
+		// 以 "eng" 开头的每个词）；其服务端会把模式中的字面 '*'
+		// 视为不匹配，因此在发送到线路前将其去掉。
 		return appendString(b, n.prefix+strings.TrimSuffix(n.term, "*"))
 	case OpEditDistance:
 		b = append(b, 0x0a)
@@ -405,11 +439,14 @@ func serialiseQuery(n *queryNode) []byte {
 			b = appendUint(b, uint64(len(subs))-8)
 		}
 		// Operators with code >= 13 carry a parameter (window / set size).
+		// code >= 13 的运算符携带一个参数（窗口 / 集合大小）。
 		if first >= multiwayEli {
 			param := uint64(n.distance)
 			if n.op == OpPhrase || n.op == OpNear {
 				// Our distance is the slop; Xapian stores terms + slop, with
 				// the default window being terms + 9.
+				// 我们的距离是 slop；Xapian 存储的是 terms + slop，
+				// 默认窗口为 terms + 9。
 				slop := uint64(n.distance)
 				if n.distance == defaultPositionalWindow {
 					slop = 9
@@ -424,10 +461,12 @@ func serialiseQuery(n *queryNode) []byte {
 		return b
 	}
 	// Unknown operator: encode as MatchNothing rather than fail the query.
+	// 未知运算符：编码为 MatchNothing，而不是让查询失败。
 	return []byte{0x00}
 }
 
 // realSubs returns the non-nil operands of n.
+// realSubs 返回 n 的非 nil 操作数。
 func realSubs(n *queryNode) []*queryNode {
 	var out []*queryNode
 	for _, s := range n.sub {
@@ -446,6 +485,7 @@ func firstSub(n *queryNode) *queryNode {
 }
 
 // unserialiseQuery decodes Xapian's Query serialisation into a queryNode.
+// unserialiseQuery 把 Xapian 的查询序列化解码为 queryNode。
 func unserialiseQuery(b []byte) (*queryNode, error) {
 	if len(b) == 0 {
 		return &queryNode{op: OpAnd}, nil
@@ -467,7 +507,7 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 		return nil
 	}
 	switch ch >> 5 {
-	case 4, 5, 6, 7: // multi-way operator
+	case 4, 5, 6, 7: // multi-way operator（中文：多路运算符）
 		nsubs := int(ch & 0x07)
 		code := (ch >> 3) & 0x0f
 		if nsubs == 0 {
@@ -485,6 +525,7 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 		n := &queryNode{op: op}
 		if op == OpPhrase || op == OpNear {
 			// The parameter is the window (terms + slop); store the slop.
+			// 参数是窗口（terms + slop）；存储 slop。
 			if parameter > uint64(nsubs) {
 				n.distance = uint32(parameter - uint64(nsubs))
 			} else {
@@ -501,7 +542,7 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 			n.sub = append(n.sub, sub)
 		}
 		return n
-	case 2, 3: // term
+	case 2, 3: // term（中文：词）
 		length := int(ch & 0x0f)
 		if length == 0 {
 			length = int(r.uint()) + 16
@@ -521,14 +562,15 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 			wqf = r.uint()
 		}
 		if code >= 2 {
-			r.uint() // position within a phrase; order is the subquery order
+			r.uint() // position within a phrase; order is the subquery order（中文：短语内的位置；顺序即子查询顺序）
 		}
 		if wqf == 0 {
 			// A term with wqf 0 contributes nothing, like MatchNothing.
+			// wqf 为 0 的词不贡献任何内容，就像 MatchNothing。
 			return &queryNode{op: OpAnd}
 		}
 		return &queryNode{op: opTerm, term: term}
-	case 1: // value range / GE / LE
+	case 1: // value range / GE / LE（中文：值范围 / GE / LE）
 		slot := int(ch & 15)
 		if slot == 15 {
 			slot = int(r.uint()) + 15
@@ -546,8 +588,8 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 		switch ch & 0x1f {
 		case 0x00:
 			return &queryNode{op: OpAnd}
-		case 0x0a: // edit distance
-			r.uint() // max_expansion
+		case 0x0a: // edit distance（中文：编辑距离）
+			r.uint() // max_expansion（中文：max_expansion）
 			r.byteVal()
 			r.byteVal()
 			dist := r.uint()
@@ -557,23 +599,26 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 				prefixLen = uint64(len(pattern))
 			}
 			return &queryNode{op: OpEditDistance, prefix: pattern[:prefixLen], term: pattern[prefixLen:], distance: uint32(dist)}
-		case 0x0b: // wildcard
-			r.uint() // max_expansion
+		case 0x0b: // wildcard（中文：通配符）
+			r.uint() // max_expansion（中文：max_expansion）
 			r.byteVal()
 			r.byteVal()
 			pattern := r.str()
 			// Xapian's OP_WILDCARD treats a pattern without '*'/'?' as a
 			// prefix (the QueryParser emits "eng" for "eng*").
+			// Xapian 的 OP_WILDCARD 把不含 '*'/'?' 的模式视为前缀
+			// （QueryParser 对 "eng*" 会生成 "eng"）。
 			if !strings.ContainsAny(pattern, "*?") {
 				pattern += "*"
 			}
 			return &queryNode{op: OpWildcard, term: pattern}
-		case 0x0d: // scale weight
+		case 0x0d: // scale weight（中文：缩放权重）
 			scale := r.double()
 			sub := unserialiseQueryNode(r)
 			return &queryNode{op: OpScaleWeight, scale: scale, sub: []*queryNode{sub}}
 		case 0x0e, 0x0f:
 			// Xapian::Query::MatchAll: every document, weight 0.
+			// Xapian::Query::MatchAll：每个文档，权重为 0。
 			return &queryNode{op: opMatchAll}
 		}
 	}
@@ -583,15 +628,19 @@ func unserialiseQueryNode(r *wireReader) *queryNode {
 
 // opMatchAll is an internal leaf matching every live document with weight 0
 // (Xapian::Query::MatchAll).
+// opMatchAll 是一个内部叶子，以权重 0 匹配每个存活文档
+// （Xapian::Query::MatchAll）。
 const opMatchAll QueryOp = -2
 
 // ---------- Stats, RSet, Document, Error serialisation ----------
+// ---------- 统计、RSet、文档、错误序列化 ----------
 
 type wireTermFreq struct {
 	termfreq, reltermfreq, collfreq uint64
 }
 
 // serialiseStats encodes Xapian::Weight::Internal.  Terms must be sorted.
+// serialiseStats 编码 Xapian::Weight::Internal。词必须是有序的。
 func serialiseStats(totalLength, collectionSize, rsetSize uint64,
 	doclenLB, doclenUB, uniqueLB, uniqueUB uint64,
 	terms []string, freqs map[string]wireTermFreq) []byte {
@@ -603,7 +652,7 @@ func serialiseStats(totalLength, collectionSize, rsetSize uint64,
 	b = appendUint(b, doclenUB-doclenLB)
 	b = appendUint(b, uniqueLB)
 	b = appendUint(b, uniqueUB-uniqueLB)
-	b = appendBool(b, false) // have_max_part
+	b = appendBool(b, false) // have_max_part（中文：have_max_part）
 	b = appendUint(b, uint64(len(terms)))
 	prev := ""
 	for _, term := range terms {
@@ -627,6 +676,7 @@ func serialiseStats(totalLength, collectionSize, rsetSize uint64,
 }
 
 // wireStats is Xapian::Weight::Internal.
+// wireStats 即 Xapian::Weight::Internal。
 type wireStats struct {
 	totalLength, collectionSize, rsetSize  uint64
 	doclenLB, doclenUB, uniqueLB, uniqueUB uint64
@@ -696,6 +746,7 @@ func serialiseRSet(docs []uint32) []byte {
 }
 
 // unserialiseRSet decodes a serialised RSet (delta-encoded sorted docids).
+// unserialiseRSet 解码序列化的 RSet（增量编码的有序 docid）。
 func unserialiseRSet(b []byte) []uint32 {
 	r := &wireReader{b: b}
 	var docs []uint32
@@ -708,6 +759,7 @@ func unserialiseRSet(b []byte) []uint32 {
 }
 
 // serialiseWireDocument encodes a document for MSG_ADDDOCUMENT.
+// serialiseWireDocument 为 MSG_ADDDOCUMENT 编码一个文档。
 func serialiseWireDocument(rec *docRecord, terms []termPosting) []byte {
 	var b []byte
 	slots := make([]int, 0, len(rec.Values))
@@ -767,6 +819,8 @@ func unserialiseWireDocument(body []byte) (*docRecord, []termPosting, error) {
 
 // wireErrorCodes maps Xapian error type names to their wire codes
 // (xapian/errordispatch.h).
+// wireErrorCodes 把 Xapian 错误类型名映射到其线路编码
+// （xapian/errordispatch.h）。
 var wireErrorCodes = map[string]byte{
 	"AssertionError": 0, "InvalidArgumentError": 1, "InvalidOperationError": 2,
 	"UnimplementedError": 3, "DatabaseError": 4, "DatabaseCorruptError": 5,
@@ -787,6 +841,7 @@ var wireErrorNames = func() map[byte]string {
 }()
 
 // serialiseWireError encodes an error as REPLY_EXCEPTION.
+// serialiseWireError 把错误编码为 REPLY_EXCEPTION。
 func serialiseWireError(err error) []byte {
 	code := wireErrorCodes["InternalError"]
 	msg := "Unknown remote exception type"
@@ -805,6 +860,7 @@ func serialiseWireError(err error) []byte {
 }
 
 // wrapWireError turns a REPLY_EXCEPTION body into a *XapianError.
+// wrapWireError 把 REPLY_EXCEPTION 消息体转换为 *XapianError。
 func wrapWireError(body []byte, context string) error {
 	if len(body) == 0 {
 		return newError("InternalError", "Unknown remote exception type")
@@ -831,6 +887,7 @@ func wrapWireError(body []byte, context string) error {
 }
 
 // ---------- connection ----------
+// ---------- 连接 ----------
 
 type wireConn struct {
 	r *bufio.Reader
@@ -871,6 +928,9 @@ func (c *wireConn) readMessage() (byte, []byte, error) {
 	// `length` bytes, growing the buffer only as data actually arrives, so a
 	// peer that announces a huge body without sending it cannot exhaust
 	// memory.
+	// 不要直接按对方声明的长度分配内存：只复制恰好 `length` 个字节，
+	// 并仅在数据实际到达时扩展缓冲区，
+	// 这样声称有巨大消息体却不发送的对端无法耗尽内存。
 	var buf bytes.Buffer
 	if _, err := io.CopyN(&buf, c.r, int64(length)); err != nil {
 		return 0, nil, newError("NetworkError", "short read: %v", err)
@@ -896,6 +956,7 @@ func (c *wireConn) send(typ byte, body []byte) error {
 
 // commonPrefixLen returns the length of the common prefix of a and b, capped
 // at max.
+// commonPrefixLen 返回 a 与 b 的公共前缀长度，上限为 max。
 func commonPrefixLen(a, b string, max int) int {
 	n := len(a)
 	if len(b) < n {
@@ -913,6 +974,8 @@ func commonPrefixLen(a, b string, max int) int {
 
 // appendFrontCoded appends term to b using front-coding against prev, as the
 // REPLY_ALLTERMS / REPLY_TERMLIST / synonym lists do.
+// appendFrontCoded 使用相对 prev 的前端编码把 term 追加到 b，
+// 与 REPLY_ALLTERMS / REPLY_TERMLIST / 同义词列表的做法一致。
 func appendFrontCoded(b []byte, prev, term string) []byte {
 	reuse := commonPrefixLen(prev, term, 255)
 	b = append(b, byte(reuse))
@@ -922,6 +985,8 @@ func appendFrontCoded(b []byte, prev, term string) []byte {
 
 // decodeFrontCodedList decodes a front-coded term list, optionally followed
 // by one packed integer per entry.
+// decodeFrontCodedList 解码前端编码的词表，
+// 其后可以选择性地每个条目跟一个打包整数。
 func decodeFrontCodedList(body []byte, withFreq bool) ([]string, []uint64, error) {
 	r := &wireReader{b: body}
 	var terms []string
@@ -953,11 +1018,15 @@ func decodeFrontCodedList(body []byte, withFreq bool) ([]string, []uint64, error
 }
 
 // ---------- server ----------
+// ---------- 服务端 ----------
 
 // ServeXapianWire serves db to one native Xapian client over rwc using
 // Xapian's remote protocol (version 47).  It blocks until the client
 // disconnects, sends MSG_SHUTDOWN, or the stream fails; rwc is closed on
 // return.  Queries are evaluated on this side, as with xapian-progsrv.
+// ServeXapianWire 通过 rwc 使用 Xapian 远程协议（版本 47）为单个原生 Xapian 客户端
+// 提供 db。它会阻塞，直到客户端断开、发送 MSG_SHUTDOWN 或流出错；
+// 返回时会关闭 rwc。查询在本端求值，与 xapian-progsrv 一致。
 func ServeXapianWire(db *Database, rwc io.ReadWriteCloser) error {
 	return serveXapianWire(db, rwc, nil)
 }
@@ -976,6 +1045,8 @@ func serveXapianWire(db *Database, rwc io.ReadWriteCloser, shared *sync.Mutex) e
 
 // ServeXapianWireStdio serves one native Xapian client over stdin/stdout, for
 // use with Xapian::RemoteDatabase("..", "program") / xapian-progsrv.
+// ServeXapianWireStdio 通过 stdin/stdout 为单个原生 Xapian 客户端提供服务，
+// 用于 Xapian::RemoteDatabase("..", "program") / xapian-progsrv。
 func ServeXapianWireStdio(db *Database) error {
 	return ServeXapianWire(db, &stdioReadWriteCloser{r: os.Stdin, w: os.Stdout})
 }
@@ -989,6 +1060,13 @@ func ServeXapianWireStdio(db *Database) error {
 // writable database with an on-disk path, db is closed before serving (the
 // server itself must not hold the writer lock) and must not be used after
 // this call.
+// ListenXapianWire 在 addr 上监听并服务原生 Xapian 客户端；
+// 每个连接都在自己的 goroutine 中处理。Accept 失败时返回。
+// 与 xapian-tcpsrv 一样，每个连接都会获得一个以只读方式打开的独立句柄；
+// 请求写权限（MSG_WRITEACCESS）的客户端会把自己的连接升级为可写句柄，
+// 磁盘锁会让第二个并发写者以 DatabaseLockError 失败。
+// 如果 db 是带磁盘路径的可写数据库，服务前会关闭 db
+// （服务器自身不得持有写者锁），且此调用之后不得再使用 db。
 func ListenXapianWire(db *Database, addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -1003,6 +1081,13 @@ func ListenXapianWire(db *Database, addr string) error {
 	// DatabaseLockError, as with libxapian.  Only a database without a
 	// reopenable path (in-memory, composite) is shared, serialised by
 	// shared.
+	// 与 xapian-tcpsrv（每个连接一个 RemoteServer）一样，
+	// 每个连接都会获得一个以只读方式打开的独立句柄，
+	// 因此一个客户端的 MSG_REOPEN 绝不会在另一个客户端脚下更换表。
+	// 请求写权限（MSG_WRITEACCESS）的客户端会把自己的连接升级为可写句柄；
+	// 磁盘锁会让第二个写者以 DatabaseLockError 失败，与 libxapian 一致。
+	// 只有没有可重新打开路径的数据库（内存库、复合库）才被共享，
+	// 并由 shared 串行化。
 	var shared sync.Mutex
 	path, reopenable := databasePath(db)
 	serverWritable := db.writable
@@ -1013,6 +1098,11 @@ func ListenXapianWire(db *Database, addr string) error {
 		// MSG_WRITEACCESS opens the writable handle and the on-disk lock
 		// arbitrates between connections.  The caller's writable handle is
 		// released here; it must not be used afterwards.
+		// 与 xapian-tcpsrv 一样（它仅以 DB_CREATE_OR_OPEN 打开数据库
+		// 以确认其可写，然后在提供服务前关闭），
+		// 服务端进程不持有写者锁：连接的 MSG_WRITEACCESS 会打开可写句柄，
+		// 由磁盘锁在连接之间仲裁。调用方的可写句柄在此处被释放；
+		// 之后不得再使用它。
 		db.Close()
 		ro, err := openServerHandle(path, db, false)
 		if err != nil {
@@ -1044,10 +1134,13 @@ func ListenXapianWire(db *Database, addr string) error {
 }
 
 // rwcClose closes a connection, ignoring errors.
+// rwcClose 关闭连接，忽略错误。
 func rwcClose(c net.Conn) { _ = c.Close() }
 
 // openServerHandle opens a per-connection handle of the same kind as the
 // server's database in the requested mode.
+// openServerHandle 以请求的模式打开一个与服务端数据库同类型的
+// 每连接句柄。
 func openServerHandle(path string, like *Database, writable bool) (*Database, error) {
 	if like.glass {
 		if writable {
@@ -1064,6 +1157,9 @@ func openServerHandle(path string, like *Database, writable bool) (*Database, er
 // databasePath reports the on-disk path of a single on-disk database (glass
 // directory/single file or this package's own format); false for composite
 // or in-memory handles.
+// databasePath 报告单个磁盘数据库的磁盘路径
+// （glass 目录/单文件或本包自有格式）；
+// 复合句柄或内存句柄返回 false。
 func databasePath(db *Database) (string, bool) {
 	switch st := db.st.(type) {
 	case *lockedGlassStorage:
@@ -1081,16 +1177,23 @@ type wireServer struct {
 	conn *wireConn
 	// shared serialises every use of db when the handle is shared between
 	// connections (nil when this connection owns its handle).
+	// 当句柄在连接之间共享时，shared 串行化对 db 的每次使用
+	// （本连接独有句柄时为 nil）。
 	shared *sync.Mutex
-	loaded *Database // a read-only handle reopened after an on-disk change
+	loaded *Database // a read-only handle reopened after an on-disk change（中文：磁盘发生变化后重新打开的只读句柄）
 	// writable is set once the client requested write access
 	// (MSG_WRITEACCESS); the database handle must be writable for that.
+	// 客户端请求写权限（MSG_WRITEACCESS）后会设置 writable；
+	// 为此数据库句柄必须是可写的。
 	writable bool
 	// serverWritable/serverPath describe the server's database: a writable
 	// server lets a connection upgrade its own handle on MSG_WRITEACCESS.
+	// serverWritable/serverPath 描述服务端的数据库：
+	// 可写服务端允许连接在 MSG_WRITEACCESS 时升级自己的句柄。
 	serverWritable bool
 	serverPath     string
 	// own tracks the handles this connection opened itself.
+	// own 跟踪本连接自己打开的句柄。
 	own []*Database
 }
 
@@ -1102,6 +1205,7 @@ func (s *wireServer) sendError(err error) {
 
 func (s *wireServer) run() error {
 	// Handshake: the server speaks first with REPLY_UPDATE.
+	// 握手：服务端先发送 REPLY_UPDATE。
 	s.locked(s.msgUpdate)
 	for {
 		typ, body, err := s.conn.readMessage()
@@ -1120,6 +1224,7 @@ func (s *wireServer) run() error {
 }
 
 // locked runs f with the shared-handle mutex when there is one.
+// 存在共享句柄互斥锁时，locked 持锁运行 f。
 func (s *wireServer) locked(f func()) {
 	if s.shared != nil {
 		s.shared.Lock()
@@ -1202,15 +1307,18 @@ func (s *wireServer) dispatch(typ byte, body []byte) {
 	case msgGetMetadata:
 		// db->get_metadata(key): the empty string when the key is unset (or
 		// the backend keeps no metadata).
+		// db->get_metadata(key)：键未设置时返回空字符串
+		// （或后端不保存元数据）。
 		s.send(replyMetadata, []byte(s.db.Metadata(string(body))))
 	case msgSetMetadata:
-		s.requireWrite(func() { s.send(replyDone, nil) }) // no metadata support
+		s.requireWrite(func() { s.send(replyDone, nil) }) // no metadata support（中文：不支持元数据）
 	case msgAddSpelling:
 		s.msgAddSpelling(body)
 	case msgRemoveSpelling:
 		s.msgRemoveSpelling(body)
 	case msgGetMSet:
 		// Only valid inside msgQuery; report a protocol error.
+		// 仅在 msgQuery 内有效；否则报告协议错误。
 		s.sendError(newError("NetworkError", "Unexpected MSG_GETMSET"))
 	case msgMetadataKeyList:
 		s.send(replyMetadataKeyList, nil)
@@ -1253,6 +1361,8 @@ func (s *wireServer) dispatch(typ byte, body []byte) {
 		did := uint32(r.uint())
 		// libxapian starts from termlist_begin(did): a missing document is
 		// a DocNotFoundError, not a count of 0.
+		// libxapian 从 termlist_begin(did) 开始：缺失的文档会得到 DocNotFoundError，
+		// 而不是计数 0。
 		if rec, err := s.db.st.GetDoc(did); err != nil {
 			s.sendError(err)
 			return
@@ -1307,6 +1417,7 @@ func (s *wireServer) dispatch(typ byte, body []byte) {
 }
 
 // finish replies REPLY_DONE for a completed write, or the error.
+// finish 对完成的写入回复 REPLY_DONE，或回复错误。
 func (s *wireServer) finish(err error) {
 	if err != nil {
 		s.sendError(err)
@@ -1316,6 +1427,7 @@ func (s *wireServer) finish(err error) {
 }
 
 // requireWrite runs fn only when the client holds write access.
+// requireWrite 仅在客户端持有写权限时运行 fn。
 func (s *wireServer) requireWrite(fn func()) {
 	if !s.writable {
 		s.sendError(newError("InvalidOperationError", "Server is read-only"))
@@ -1332,6 +1444,8 @@ func (s *wireServer) msgWriteAccess() {
 	if !s.db.writable {
 		// Upgrade this connection's own handle (RemoteServer::write_access);
 		// the on-disk lock makes a concurrent writer fail like libxapian.
+		// 升级本连接自己的句柄（RemoteServer::write_access）；
+		// 磁盘锁会让并发写者像 libxapian 一样失败。
 		w, err := openServerHandle(s.serverPath, s.db, true)
 		if err != nil {
 			s.sendError(err)
@@ -1346,6 +1460,7 @@ func (s *wireServer) msgWriteAccess() {
 
 // closeHandles closes the handles this connection opened (the server's own
 // handle is left alone).
+// closeHandles 关闭本连接打开的句柄（服务端自己的句柄保持不变）。
 func (s *wireServer) closeHandles(server *Database) {
 	for _, h := range s.own {
 		h.Close()
@@ -1381,10 +1496,12 @@ func (s *wireServer) msgUpdate() {
 	b = appendBool(b, s.hasPositions())
 	b = appendUint(b, st.TotalDocLen())
 	// libxapian appends the database uuid (raw, not length-prefixed).
+	// libxapian 追加数据库 uuid（原始字节，不带长度前缀）。
 	s.send(replyUpdate, append(b, s.db.UUID()...))
 }
 
 // docLengthBounds returns the minimum and maximum document length.
+// docLengthBounds 返回最小和最大文档长度。
 func (s *wireServer) docLengthBounds() (uint64, uint64) {
 	next := s.db.st.NextDocID()
 	lb, ub := uint64(math.MaxUint32), uint64(0)
@@ -1420,6 +1537,7 @@ func (s *wireServer) docLengthBounds() (uint64, uint64) {
 }
 
 // hasPositions reports whether any document carries positional information.
+// hasPositions 报告是否有任意文档携带位置信息。
 func (s *wireServer) hasPositions() bool {
 	for _, term := range s.db.st.AllTerms() {
 		posts, err := s.db.st.Postings(term)
@@ -1481,6 +1599,7 @@ func (s *wireServer) msgValueStats(body []byte) {
 
 // docTerms returns a document's terms, falling back to a term scan when the
 // storage has no per-document term lists.
+// docTerms 返回文档的词，当存储没有每文档词表时回退到扫描词。
 func (s *wireServer) docTerms(did uint32) ([]termPosting, error) {
 	if p, ok := s.db.st.(docTermsProvider); ok {
 		terms, err := p.DocTerms(did)
@@ -1502,6 +1621,7 @@ func (s *wireServer) docTerms(did uint32) ([]termPosting, error) {
 }
 
 // postingIndex returns the index of did in a docid-sorted list, or -1.
+// postingIndex 返回 did 在按 docid 排序的列表中的索引，或 -1。
 func postingIndex(posts []posting, did uint32) int {
 	lo, hi := 0, len(posts)
 	for lo < hi {
@@ -1592,6 +1712,8 @@ func (s *wireServer) msgPostList(term string) {
 
 // positionDeltas packs a position list as deltas from the previous position
 // (first delta from -1), as MSG_POSITIONLIST replies do.
+// positionDeltas 把位置列表打包为相对前一位置的增量
+// （首个增量相对 -1），与 MSG_POSITIONLIST 回复的做法一致。
 func positionDeltas(pos []uint32) []byte {
 	sorted := append([]uint32(nil), pos...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
@@ -1621,6 +1743,8 @@ func (s *wireServer) msgPositionList(body []byte) {
 
 // msgReopen reloads the database if its on-disk state changed, as
 // Xapian::Database::reopen() does for a read-only handle.
+// 若数据库的磁盘状态发生变化，msgReopen 会重新加载它，
+// 与 Xapian::Database::reopen() 对只读句柄的行为一致。
 func (s *wireServer) msgReopen() {
 	if s.writable {
 		s.send(replyDone, nil)
@@ -1685,6 +1809,8 @@ func (s *wireServer) msgReplaceDocumentTerm(body []byte) {
 
 // replaceByTerm implements replace_document(unique_term, doc) at the storage
 // level: an upsert keyed by a term carried by exactly one document.
+// replaceByTerm 在存储层实现 replace_document(unique_term, doc)：
+// 以恰好由一个文档携带的词为键执行 upsert。
 func (s *wireServer) replaceByTerm(unique string, rec *docRecord, terms []termPosting) (uint32, error) {
 	posts, err := s.db.st.Postings(unique)
 	if err != nil {
@@ -1745,6 +1871,8 @@ func (s *wireServer) synonymKeys() []string {
 // msgQuery runs the two-phase query protocol: decode the query and Enquire
 // settings, send our statistics, then wait for MSG_GETMSET and reply with
 // the serialised MSet.
+// msgQuery 运行两阶段查询协议：解码查询和 Enquire 设置，
+// 发送己方的统计信息，然后等待 MSG_GETMSET 并回复序列化的 MSet。
 func (s *wireServer) msgQuery(body []byte) {
 	r := &wireReader{b: body}
 	serialisedQuery := r.str()
@@ -1753,20 +1881,20 @@ func (s *wireServer) msgQuery(body []byte) {
 		s.sendError(err)
 		return
 	}
-	r.uint() // qlen (informational)
+	r.uint() // qlen (informational)（中文：qlen（信息性））
 	collapseMax := r.uint()
 	var collapseKey uint64
 	if collapseMax != 0 {
 		collapseKey = r.uint()
 	}
-	r.byteVal() // docid_order (only the default is supported)
+	r.byteVal() // docid_order (only the default is supported)（中文：docid_order（仅支持默认值））
 	sortBy := r.byteVal()
 	var sortKey uint64
 	if sortBy != 0 {
 		sortKey = r.uint()
 	}
 	sortValueForward := r.boolean()
-	r.double() // time_limit
+	r.double() // time_limit（中文：time_limit）
 	percentThreshold := int(r.byteVal())
 	weightThreshold := r.double()
 	wtname := r.str()
@@ -1789,6 +1917,8 @@ func (s *wireServer) msgQuery(body []byte) {
 		}
 		// k2 scales the within-document frequency term and k3 the query
 		// frequency term; the evaluator implements Xapian's defaults only.
+		// k2 缩放文档内词频项，k3 缩放查询词频项；
+		// 该求值器仅实现 Xapian 的默认值。
 		if k2 != 0 || k3 != 1 {
 			s.sendError(newError("UnimplementedError", "BM25 k2/k2 parameters other than Xapian's defaults are not supported"))
 			return
@@ -1796,6 +1926,7 @@ func (s *wireServer) msgQuery(body []byte) {
 	}
 	rsetDocs := unserialiseRSet([]byte(r.str()))
 	// Match spies: acknowledged but not applied (each is type + serialisation).
+	// 匹配 spy：会被确认但不应用（每个为类型 + 序列化数据）。
 	for r.i < len(r.b) && r.err == nil {
 		r.str()
 		r.str()
@@ -1806,10 +1937,12 @@ func (s *wireServer) msgQuery(body []byte) {
 	}
 
 	// Phase 1: statistics for the query terms.
+	// 阶段 1：查询词的统计信息。
 	st := s.db.st
 	termSet := map[string]struct{}{}
 	collectLeafTerms(query, termSet)
 	// Wildcards and fuzzy terms contribute every matching term's statistics.
+	// 通配符和模糊词会贡献每个匹配词的统计信息。
 	expanded := []string{}
 	for term := range termSet {
 		if strings.ContainsAny(term, "*?") {
@@ -1856,6 +1989,7 @@ func (s *wireServer) msgQuery(body []byte) {
 	}
 
 	// Phase 2: wait for MSG_GETMSET.
+	// 阶段 2：等待 MSG_GETMSET。
 	typ, getBody, err := s.conn.readMessage()
 	if err != nil {
 		return
@@ -1867,7 +2001,7 @@ func (s *wireServer) msgQuery(body []byte) {
 	gr := &wireReader{b: getBody}
 	first := uint(gr.uint())
 	maxItems := uint(gr.uint())
-	gr.uint() // check_at_least: we always compute the exact count
+	gr.uint() // check_at_least: we always compute the exact count（中文：check_at_least：我们总是计算精确计数）
 	sorterType := gr.str()
 	if sorterType != "" {
 		gr.str()
@@ -1879,7 +2013,7 @@ func (s *wireServer) msgQuery(body []byte) {
 
 	enq := &Enquire{db: s.db, query: query, expansionScheme: "prob", expandK: 1.0,
 		bm25K1: k1, bm25B: bParam, bm25MinNormlen: minNormlen}
-	if sortBy == 1 { // sort by value only
+	if sortBy == 1 { // sort by value only（中文：仅按值排序）
 		enq.sortByValue = true
 		enq.sortSlot = ValueSlot(sortKey)
 		enq.sortReverse = !sortValueForward
@@ -1900,6 +2034,7 @@ func (s *wireServer) msgQuery(body []byte) {
 }
 
 // serialiseWireMSet encodes an MSet as MSet::Internal::serialise does.
+// serialiseWireMSet 按 MSet::Internal::serialise 的方式编码 MSet。
 func serialiseWireMSet(ms *MSet, first, maxItems uint, percentThreshold int,
 	st storage, terms []string, freqs map[string]wireTermFreq, rsetDocs []uint32) []byte {
 	n := ms.Len()
@@ -1927,23 +2062,25 @@ func serialiseWireMSet(ms *MSet, first, maxItems uint, percentThreshold int,
 	b = appendUint(b, uint64(first))
 	count := uint64(ms.GetMatchesEstimated())
 	unc := uint64(ms.GetUncollapsedMatchesEstimated())
-	b = appendUint(b, count) // matches_lower_bound
-	b = appendUint(b, count) // matches_estimated
-	b = appendUint(b, count) // matches_upper_bound
-	b = appendUint(b, unc)   // uncollapsed_lower_bound
-	b = appendUint(b, unc)   // uncollapsed_estimated
-	b = appendUint(b, unc)   // uncollapsed_upper_bound
+	b = appendUint(b, count) // matches_lower_bound（中文：matches_lower_bound）
+	b = appendUint(b, count) // matches_estimated（中文：matches_estimated）
+	b = appendUint(b, count) // matches_upper_bound（中文：matches_upper_bound）
+	b = appendUint(b, unc)   // uncollapsed_lower_bound（中文：uncollapsed_lower_bound）
+	b = appendUint(b, unc)   // uncollapsed_estimated（中文：uncollapsed_estimated）
+	b = appendUint(b, unc)   // uncollapsed_upper_bound（中文：uncollapsed_upper_bound）
 	b = appendUint(b, uint64(n))
 	for i := 0; i < n; i++ {
 		it, _ := ms.Item(i)
 		b = appendDouble(b, it.Weight)
 		b = appendUint(b, uint64(it.DocID))
-		b = appendString(b, "") // sort key
-		b = appendString(b, "") // collapse key
+		b = appendString(b, "") // sort key（中文：排序键）
+		b = appendString(b, "") // collapse key（中文：折叠键）
 		b = appendUint(b, uint64(it.CollapseCount))
 	}
 	// The MSet carries the total statistics when an RSet was used (needed for
 	// remote ESet); sending them always is harmless and matches Xapian >= 46.
+	// 使用 RSet 时 MSet 携带总统计信息（远程 ESet 需要）；
+	// 始终发送它们是无害的，并与 Xapian >= 46 一致。
 	if len(rsetDocs) > 0 {
 		b = append(b, serialiseStats(st.TotalDocLen(), uint64(st.DocCount()),
 			uint64(len(rsetDocs)), 0, 0, 1, uint64(math.MaxUint32), terms, freqs)...)

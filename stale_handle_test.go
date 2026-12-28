@@ -13,6 +13,10 @@ import (
 // silently use zero term frequencies or a corrupt-data error, and must keep
 // reporting it on repeated calls (a failed read must not leave a newer block
 // in the table's branch cache).
+// TestStaleHandleMatchingReportsModifiedError：位于旧快照、其倒排表块已被更新
+// 修订号回收的只读句柄，必须从 Enquire.GetMSet 报告 DatabaseModifiedError
+// （如同 libxapian 抛出的那样），而不是静默使用零词频或给出损坏数据错误，并且
+// 在重复调用时持续报告该错误（失败的读取不得把更新的块留在表的分支缓存中）。
 func TestStaleHandleMatchingReportsModifiedError(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db.glass")
 	writeDoc := func(i int, round int, val string) {

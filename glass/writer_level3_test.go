@@ -10,6 +10,9 @@ import (
 
 // buildLevel3Table fills a table until its B-tree has at least three levels
 // using the sequential (bulk-load) path, then returns the writer.
+//
+// buildLevel3Table 使用顺序（批量装载）路径填充一张表，直到它的
+// B 树至少有三层，然后返回写者。
 func buildLevel3Table(t *testing.T, blockSize int, docs int) (*DB, *Writer) {
 	t.Helper()
 	SetDebugChecks(true)
@@ -23,6 +26,11 @@ func buildLevel3Table(t *testing.T, blockSize int, docs int) (*DB, *Writer) {
 	// fill a 2048-byte leaf in single digits, so a few thousand documents
 	// make a three-level tree (the position lists are flushed in (term,
 	// docid) order, the natural order of the inverter's std::map).
+	//
+	// 许多长度各异且都超过 120 字节的词项：这样位置键只用个位数个
+	// 就能填满一个 2048 字节的叶子，因此几千个文档就能形成三层树
+	// （位置列表按 (term, docid) 顺序刷新，这正是逆变器
+	// std::map 的自然顺序）。
 	vocab := make([]string, 0, 64)
 	for i := 0; i < 64; i++ {
 		vocab = append(vocab, strings.Repeat("L", 120+i)+fmt.Sprint(i))
@@ -42,6 +50,8 @@ func buildLevel3Table(t *testing.T, blockSize int, docs int) (*DB, *Writer) {
 }
 
 // scanKeys walks the whole B-tree through a cursor and returns its keys.
+//
+// scanKeys 通过游标遍历整棵 B 树并返回其中的键。
 func scanKeys(t *testing.T, w *Writer) [][]byte {
 	t.Helper()
 	var keys [][]byte
@@ -73,6 +83,11 @@ func scanKeys(t *testing.T, w *Writer) [][]byte {
 // after a bulk load the position table had three levels, and Set() into it
 // copied the root path without updating the grandparent's block pointer, so
 // the new entry (and every later one) was written to an unreachable block.
+//
+// TestWriterLevel3RandomUpdates 是针对丢失写入缺陷的回归测试：
+// 批量装载后位置表有三层，而向其调用 Set() 时
+// 复制了根路径却没有更新祖父节点的块指针，因此
+// 新条目（以及之后的每个条目）都被写到了无法到达的块中。
 func TestWriterLevel3RandomUpdates(t *testing.T) {
 	for _, bs := range []struct {
 		blockSize int
@@ -88,6 +103,9 @@ func TestWriterLevel3RandomUpdates(t *testing.T) {
 		}
 		// Existing keys plus fresh ones, in random order: replacements,
 		// inserts at block boundaries, appends and prepends.
+		//
+		// 已有键加上新键，按随机顺序：覆盖、块边界处的
+		// 插入、追加与前置插入。
 		var all []string
 		for _, k := range before {
 			all = append(all, string(k))
@@ -106,6 +124,8 @@ func TestWriterLevel3RandomUpdates(t *testing.T) {
 			}
 			model[k] = tag
 			// Every tenth write also deletes an arbitrary existing key.
+			//
+			// 每十次写入还会删除一个任意已有的键。
 			if i%10 == 9 {
 				d := all[(i*13)%len(all)]
 				if err := w.Delete([]byte(d)); err != nil {
@@ -136,6 +156,8 @@ func TestWriterLevel3RandomUpdates(t *testing.T) {
 			}
 		}
 		// The committed revision must be readable through a fresh cursor.
+		//
+		// 提交后的修订号必须能通过一个新的游标读取。
 		if _, _, err := w.Commit(w.newRev); err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +171,9 @@ func TestWriterLevel3RandomUpdates(t *testing.T) {
 
 // TestWriterLevel3DBReplace covers the user-visible symptom: replacing one
 // document after a bulk load must not disturb any other document's data.
+//
+// TestWriterLevel3DBReplace 覆盖用户可见的症状：批量装载后替换一个
+// 文档不得影响任何其他文档的数据。
 func TestWriterLevel3DBReplace(t *testing.T) {
 	SetDebugChecks(true)
 	t.Cleanup(func() { SetDebugChecks(false) })
@@ -180,6 +205,8 @@ func TestWriterLevel3DBReplace(t *testing.T) {
 		}
 	}
 	// Every document must still be fully readable.
+	//
+	// 每个文档仍必须能被完整读取。
 	for i := uint32(1); i <= N; i++ {
 		rec := db.Doc(i)
 		if rec == nil {
@@ -187,6 +214,8 @@ func TestWriterLevel3DBReplace(t *testing.T) {
 		}
 		if (int(i)-1)%97 == 0 && int(i) <= 1+19*97 {
 			// replaced documents carry 5 terms with one position each
+			//
+			// 被替换的文档带有 5 个词项，每个词项各有一个位置
 			if len(rec.Terms) != 5 {
 				t.Fatalf("replaced doc %d: %d terms, want 5", i, len(rec.Terms))
 			}

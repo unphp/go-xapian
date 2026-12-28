@@ -10,20 +10,31 @@
 // is ported in writer.go.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：backends/glass/glass_values.h、
+// backends/glass/glass_values.cc（Glass::make_valuechunk_key、
+// docid_from_key、Glass::ValueChunkReader、GlassValueManager::
+// get_chunk_containing_did / get_value / get_all_values / get_value_stats 及
+// 各边界访问器），backends/glass/glass_valuelist.{h,cc}
+// （GlassValueList）。写侧（add_value、merge_changes、ValueUpdater）在
+// writer.go 中移植。
 
 package glass
 
 import "errors"
 
 // ErrBadValueKey is "Bad value key".
+// ErrBadValueKey 即 "Bad value key"。
 var ErrBadValueKey = errors.New("glass: Bad value key")
 
 // BadValueNo is Xapian::BAD_VALUENO.
+// BadValueNo 即 Xapian::BAD_VALUENO。
 const BadValueNo = ^uint32(0)
 
 // docidFromKey reads the first docid of a value chunk key
 // (Glass::docid_from_key): 0 when the key is not a value chunk of
 // requiredSlot.
+// docidFromKey 读取值块键中的第一个 docid（Glass::docid_from_key）：当该键
+// 不是 requiredSlot 的值块时返回 0。
 func docidFromKey(requiredSlot uint32, key []byte) (uint32, error) {
 	r := NewReader(key)
 	if len(key) < 2 || key[0] != 0 || key[1] != 0xd8 {
@@ -47,14 +58,18 @@ func docidFromKey(requiredSlot uint32, key []byte) (uint32, error) {
 // ValueChunkReader iterates the (docid, value) pairs of one value-stream
 // chunk (Glass::ValueChunkReader).  A chunk holds the first docid in its key
 // and, in its tag, the first value followed by (docid delta, value) pairs.
+// ValueChunkReader 遍历一个值流块中的 (docid, value) 对
+// （Glass::ValueChunkReader）。一个块的键中保存第一个 docid，其 tag 中保存
+// 第一个值，随后是 (docid 增量, value) 对。
 type ValueChunkReader struct {
 	tag   []byte
-	pos   int // p; -1 when the reader is at_end (p == nullptr)
+	pos   int // p; -1 when the reader is at_end (p == nullptr)（中文：p；读取器处于 at_end（p == nullptr）时为 -1）
 	did   uint32
 	value string
 }
 
 // NewValueChunkReader is ValueChunkReader(p, len, did).
+// NewValueChunkReader 即 ValueChunkReader(p, len, did)。
 func NewValueChunkReader(tag []byte, did uint32) (*ValueChunkReader, error) {
 	r := &ValueChunkReader{}
 	if err := r.Assign(tag, did); err != nil {
@@ -65,6 +80,7 @@ func NewValueChunkReader(tag []byte, did uint32) (*ValueChunkReader, error) {
 
 // Assign resets the reader to the start of a chunk
 // (ValueChunkReader::assign).
+// Assign 将读取器重置到块的起始处（ValueChunkReader::assign）。
 func (r *ValueChunkReader) Assign(tag []byte, did uint32) error {
 	r.tag = tag
 	r.pos = 0
@@ -79,15 +95,19 @@ func (r *ValueChunkReader) Assign(tag []byte, did uint32) error {
 }
 
 // AtEnd reports whether the reader has run out (p == nullptr).
+// AtEnd 报告读取器是否已耗尽（p == nullptr）。
 func (r *ValueChunkReader) AtEnd() bool { return r.pos < 0 }
 
 // GetDocID returns the current docid.
+// GetDocID 返回当前 docid。
 func (r *ValueChunkReader) GetDocID() uint32 { return r.did }
 
 // GetValue returns the current value.
+// GetValue 返回当前值。
 func (r *ValueChunkReader) GetValue() string { return r.value }
 
 // Next advances to the next pair (ValueChunkReader::next).
+// Next 前进到下一对（ValueChunkReader::next）。
 func (r *ValueChunkReader) Next() error {
 	if r.pos == len(r.tag) {
 		r.pos = -1
@@ -109,6 +129,8 @@ func (r *ValueChunkReader) Next() error {
 
 // SkipTo advances to the first pair with docid >= target, skipping over the
 // values without copying them (ValueChunkReader::skip_to).
+// SkipTo 前进到第一个 docid >= target 的对，跳过途中值而不复制它们
+// （ValueChunkReader::skip_to）。
 func (r *ValueChunkReader) SkipTo(target uint32) error {
 	if r.AtEnd() || target <= r.did {
 		return nil
@@ -116,23 +138,27 @@ func (r *ValueChunkReader) SkipTo(target uint32) error {
 	for r.pos != len(r.tag) {
 		rd := NewReader(r.tag[r.pos:])
 		// Get the next docid
+		// 读取下一个 docid。
 		delta := uint32(rd.Uint())
 		if rd.Err() != nil {
 			return errors.New("glass: Failed to unpack streamed value docid")
 		}
 		r.did += delta + 1
 		// Get the length of the string
+		// 读取字符串的长度。
 		valueLen := int(rd.Uint())
 		if rd.Err() != nil {
 			return errors.New("glass: Failed to unpack streamed value length")
 		}
 		// Check that it's not too long
+		// 检查它没有过长。
 		if valueLen > len(r.tag)-r.pos-rd.Pos() {
 			return errors.New("glass: Failed to unpack streamed value")
 		}
 		start := r.pos + rd.Pos()
 		r.pos = start + valueLen
 		// Assign the value and return only if we've reached the target
+		// 只有到达目标后才赋值并返回。
 		if r.did >= target {
 			r.value = string(r.tag[start:r.pos])
 			return nil
@@ -144,6 +170,8 @@ func (r *ValueChunkReader) SkipTo(target uint32) error {
 
 // ValueStats (a slot's statistics, struct ValueStats in
 // backends/valuestats.h) is declared in tables.go.
+// ValueStats（值槽的统计信息，结构体 ValueStats 定义于
+// backends/valuestats.h）声明在 tables.go 中。
 
 func (s *ValueStats) clear() {
 	s.Freq = 0
@@ -155,27 +183,36 @@ func (s *ValueStats) clear() {
 // (class GlassValueManager).  Values live in the postlist table as chunks
 // keyed (slot, first docid); the used-slot list of a document lives in the
 // termlist table.
+// ValueManager 拥有数据库的所有值流（class GlassValueManager）。值以按
+// (slot, first docid) 为键的块形式存放在倒排表中；文档的已用值槽列表存放在
+// 词表中。
 type ValueManager struct {
 	// mru_slot / mru_valstats cache the last slot's statistics.
+	// mru_slot / mru_valstats 缓存最近一个值槽的统计信息。
 	mruSlot     uint32
 	mruValstats ValueStats
 	postlist    *Table
 	termlist    *Table
 	// cursor is reused by get_chunk_containing_did.
+	// cursor 由 get_chunk_containing_did 复用。
 	cursor *Cursor
 }
 
 // NewValueManager is GlassValueManager(postlist_table, termlist_table).
+// NewValueManager 即 GlassValueManager(postlist_table, termlist_table)。
 func NewValueManager(postlist, termlist *Table) *ValueManager {
 	return &ValueManager{mruSlot: BadValueNo, postlist: postlist, termlist: termlist}
 }
 
 // Reset clears the statistics cache (GlassValueManager::reset).
+// Reset 清除统计信息缓存（GlassValueManager::reset）。
 func (m *ValueManager) Reset() { m.mruSlot = BadValueNo }
 
 // getChunkContainingDid reads the chunk of slot covering did into chunk and
 // returns its first docid, or 0 when there is none
 // (GlassValueManager::get_chunk_containing_did).
+// getChunkContainingDid 将 slot 中覆盖 did 的块读入 chunk 并返回它的第一个
+// docid，不存在时返回 0（GlassValueManager::get_chunk_containing_did）。
 func (m *ValueManager) getChunkContainingDid(slot, did uint32) (chunk []byte, firstDid uint32, err error) {
 	if m.cursor == nil {
 		m.cursor = m.postlist.Cursor()
@@ -187,11 +224,13 @@ func (m *ValueManager) getChunkContainingDid(slot, did uint32) (chunk []byte, fi
 	if !exact {
 		// If we didn't find a chunk starting with docid did, then we need
 		// to check if the chunk contains did.
+		// 如果没有找到以 docid did 开头的块，则需要检查该块是否包含 did。
 		if !m.cursor.Valid() {
 			return nil, 0, nil
 		}
 		// Check that it is a value stream chunk, for the right value slot,
 		// and get the first docid for the chunk so we can return it.
+		// 检查它是值流块且属于正确的值槽，并取得该块的第一个 docid 以便返回。
 		first, err := docidFromKey(slot, m.cursor.Key())
 		if err != nil || first == 0 {
 			return nil, 0, err
@@ -207,6 +246,8 @@ func (m *ValueManager) getChunkContainingDid(slot, did uint32) (chunk []byte, fi
 
 // GetValue returns the value stored in slot for did, "" when there is none
 // (GlassValueManager::get_value).
+// GetValue 返回 did 在 slot 中存储的值，不存在时返回 ""
+// （GlassValueManager::get_value）。
 func (m *ValueManager) GetValue(did, slot uint32) (string, error) {
 	chunk, firstDid, err := m.getChunkContainingDid(slot, did)
 	if err != nil || firstDid == 0 {
@@ -227,6 +268,7 @@ func (m *ValueManager) GetValue(did, slot uint32) (string, error) {
 
 // GetAllValues returns every value of a document
 // (GlassValueManager::get_all_values).
+// GetAllValues 返回文档的所有值（GlassValueManager::get_all_values）。
 func (m *ValueManager) GetAllValues(did uint32) (map[uint32]string, error) {
 	if m.termlist == nil || m.termlist.Empty() {
 		return map[uint32]string{}, nil
@@ -247,6 +289,7 @@ func (m *ValueManager) GetAllValues(did uint32) (map[uint32]string, error) {
 			return nil, errors.New("glass: Value slot encoding corrupt")
 		}
 		// prev_slot starts as Xapian::valueno(-1).
+		// prev_slot 初始为 Xapian::valueno(-1)。
 		slot += prevSlot + 1
 		prevSlot = slot
 		v, err := m.GetValue(did, slot)
@@ -260,6 +303,8 @@ func (m *ValueManager) GetAllValues(did uint32) (map[uint32]string, error) {
 
 // getValueStatsInto reads a slot's statistics from the postlist table
 // (GlassValueManager::get_value_stats(slot, stats)).
+// getValueStatsInto 从倒排表中读取某个值槽的统计信息
+// （GlassValueManager::get_value_stats(slot, stats)）。
 func (m *ValueManager) getValueStatsInto(slot uint32, stats *ValueStats) error {
 	tag, found, err := m.postlist.Get(ValueStatsKey(slot))
 	if err != nil {
@@ -282,6 +327,8 @@ func (m *ValueManager) getValueStatsInto(slot uint32, stats *ValueStats) error {
 		// This shouldn't happen, but let's code defensively and set the
 		// smallest valid lower bound (a single zero byte) if it somehow
 		// does (it's been reported by a notmuch user).
+		// 这不应发生，但为了防御性编程，如果真的发生了就把下界设为最小有效值
+		// （单个零字节）（曾有 notmuch 用户报告过）。
 		stats.LowerBound = "\x00"
 	}
 	if r.Pos() == r.Len() {
@@ -294,9 +341,12 @@ func (m *ValueManager) getValueStatsInto(slot uint32, stats *ValueStats) error {
 
 // getValueStats refreshes the most-recently-used statistics cache
 // (GlassValueManager::get_value_stats(slot)).
+// getValueStats 刷新最近使用值槽的统计信息缓存
+// （GlassValueManager::get_value_stats(slot)）。
 func (m *ValueManager) getValueStats(slot uint32) error {
 	if m.mruSlot != slot {
 		// Invalidate the cache first in case an exception is thrown.
+		// 先使缓存失效，以防抛出异常。
 		m.mruSlot = BadValueNo
 		if err := m.getValueStatsInto(slot, &m.mruValstats); err != nil {
 			return err
@@ -307,6 +357,7 @@ func (m *ValueManager) getValueStats(slot uint32) error {
 }
 
 // GetValueFreq is GlassValueManager::get_value_freq.
+// GetValueFreq 即 GlassValueManager::get_value_freq。
 func (m *ValueManager) GetValueFreq(slot uint32) (uint32, error) {
 	if err := m.getValueStats(slot); err != nil {
 		return 0, err
@@ -315,6 +366,7 @@ func (m *ValueManager) GetValueFreq(slot uint32) (uint32, error) {
 }
 
 // GetValueLowerBound is GlassValueManager::get_value_lower_bound.
+// GetValueLowerBound 即 GlassValueManager::get_value_lower_bound。
 func (m *ValueManager) GetValueLowerBound(slot uint32) (string, error) {
 	if err := m.getValueStats(slot); err != nil {
 		return "", err
@@ -323,6 +375,7 @@ func (m *ValueManager) GetValueLowerBound(slot uint32) (string, error) {
 }
 
 // GetValueUpperBound is GlassValueManager::get_value_upper_bound.
+// GetValueUpperBound 即 GlassValueManager::get_value_upper_bound。
 func (m *ValueManager) GetValueUpperBound(slot uint32) (string, error) {
 	if err := m.getValueStats(slot); err != nil {
 		return "", err
@@ -333,18 +386,24 @@ func (m *ValueManager) GetValueUpperBound(slot uint32) (string, error) {
 // ValueList is the value stream of one slot: the (docid, value) pairs of
 // every document that has a value in the slot, in docid order
 // (class GlassValueList).
+// ValueList 是某个值槽的值流：按 docid 顺序给出该值槽中有值的每个文档的
+// (docid, value) 对（class GlassValueList）。
 type ValueList struct {
 	cursor *Cursor
 	reader ValueChunkReader
 	slot   uint32
 	table  *Table
 	// exact records whether findEntry found a chunk starting at the key.
+	// exact 记录 findEntry 是否找到了从该键开始的块。
 	exact bool
 }
 
 // findEntry is cursor->find_entry(make_valuechunk_key(slot, did)).  When the
 // key precedes every entry the cursor is rewound so that the following
 // cursor->next() reaches the first chunk, as GlassCursor does.
+// findEntry 即 cursor->find_entry(make_valuechunk_key(slot, did))。当该键
+// 位于所有条目之前时，游标会被回退，使后续的 cursor->next() 到达第一个块，
+// 与 GlassCursor 的行为一致。
 func (vl *ValueList) findEntry(did uint32) error {
 	exact, err := vl.cursor.FindGE(ValueChunkKey(vl.slot, did))
 	if err != nil {
@@ -363,12 +422,15 @@ func (vl *ValueList) findEntry(did uint32) error {
 }
 
 // NewValueList is GlassValueList(slot, db).
+// NewValueList 即 GlassValueList(slot, db)。
 func NewValueList(postlist *Table, slot uint32) *ValueList {
 	return &ValueList{slot: slot, table: postlist}
 }
 
 // updateReader points the chunk reader at the cursor's current key
 // (GlassValueList::update_reader).
+// updateReader 将块读取器指向游标的当前键
+// （GlassValueList::update_reader）。
 func (vl *ValueList) updateReader() (bool, error) {
 	if !vl.cursor.Valid() {
 		return false, nil
@@ -388,19 +450,24 @@ func (vl *ValueList) updateReader() (bool, error) {
 }
 
 // AtEnd reports whether the stream is exhausted (cursor == nullptr).
+// AtEnd 报告值流是否已耗尽（cursor == nullptr）。
 func (vl *ValueList) AtEnd() bool { return vl.cursor == nil }
 
 // GetDocID returns the current docid; AtEnd must be false.
+// GetDocID 返回当前 docid；AtEnd 必须为 false。
 func (vl *ValueList) GetDocID() uint32 { return vl.reader.GetDocID() }
 
 // GetValueNo returns the slot (GlassValueList::get_valueno).
+// GetValueNo 返回值槽（GlassValueList::get_valueno）。
 func (vl *ValueList) GetValueNo() uint32 { return vl.slot }
 
 // GetValue returns the current value; AtEnd must be false.
+// GetValue 返回当前值；AtEnd 必须为 false。
 func (vl *ValueList) GetValue() string { return vl.reader.GetValue() }
 
 // Next advances to the next document with a value (GlassValueList::next).
 // The first call positions on the first one.
+// Next 前进到下一个有值的文档（GlassValueList::next）。首次调用会定位到第一个。
 func (vl *ValueList) Next() error {
 	if vl.cursor == nil {
 		vl.cursor = vl.table.Cursor()
@@ -433,6 +500,8 @@ func (vl *ValueList) Next() error {
 
 // SkipTo advances to the first document with a value and docid >= did
 // (GlassValueList::skip_to).
+// SkipTo 前进到第一个有值且 docid >= did 的文档
+// （GlassValueList::skip_to）。
 func (vl *ValueList) SkipTo(did uint32) error {
 	if vl.cursor == nil {
 		vl.cursor = vl.table.Cursor()
@@ -478,6 +547,9 @@ func (vl *ValueList) SkipTo(did uint32) error {
 // Check is GlassValueList::check: like SkipTo but without reading the chunk
 // when did is certainly present (the cursor is left for a following Next or
 // SkipTo).  It returns true when a document >= did may exist.
+// Check 即 GlassValueList::check：类似 SkipTo，但在确定 did 存在时不读取
+// 块（游标留给后续的 Next 或 SkipTo 使用）。当可能存在 docid >= did 的
+// 文档时返回 true。
 func (vl *ValueList) Check(did uint32) (bool, error) {
 	if vl.cursor == nil {
 		vl.cursor = vl.table.Cursor()
@@ -507,6 +579,8 @@ func (vl *ValueList) Check(did uint32) (bool, error) {
 	}
 	// The chunk starts exactly at did; the key alone proves the value exists.
 	// The reader is still positioned on it so the caller can read the value.
+	// 块恰好从 did 开始；仅凭键即可证明该值存在。读取器仍定位在它上面，以便
+	// 调用方读取该值。
 	if ok, err := vl.updateReader(); err != nil {
 		return false, err
 	} else if !ok {
@@ -517,6 +591,7 @@ func (vl *ValueList) Check(did uint32) (bool, error) {
 
 // Release is ~GlassValueList: the cursor's block buffer goes back to the
 // pool; the list is at end afterwards.
+// Release 即 ~GlassValueList：游标的块缓冲归还缓冲池；此后列表处于结束状态。
 func (vl *ValueList) Release() {
 	if vl.cursor != nil {
 		vl.cursor.release()

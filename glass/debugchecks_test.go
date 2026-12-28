@@ -11,6 +11,10 @@ import (
 // exhaustive block invariant scan enabled on every block the writer touches:
 // directory bounds and every item's extent must hold after each add, delete,
 // split, compaction and root collapse.
+// TestBTreeInvariantsUnderDebugChecks 运行写密集型负载，并对写入器接触的每个块
+// 启用穷举式块不变量扫描：
+// 在每次添加、删除、拆分、合并和根折叠之后，目录边界以及每个条目的
+// 范围都必须成立。
 func TestBTreeInvariantsUnderDebugChecks(t *testing.T) {
 	SetDebugChecks(true)
 	defer SetDebugChecks(false)
@@ -38,6 +42,7 @@ func TestBTreeInvariantsUnderDebugChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Delete a swathe so leaves underflow, merge and the root collapses.
+	// 删除一大片文档，使叶子节点下溢、合并，并让根节点折叠。
 	for d := 1; d <= 450; d += 2 {
 		if err := db.DeleteDocument(uint32(d)); err != nil {
 			t.Fatal(err)

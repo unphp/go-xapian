@@ -10,6 +10,7 @@ import (
 )
 
 // Oracle values produced by Xapian 2.2.1's Xapian::sortable_serialise.
+// 由 Xapian 2.2.1 的 Xapian::sortable_serialise 生成的参考值。
 var sortableOracles = []struct {
 	value float64
 	hex   string
@@ -85,11 +86,13 @@ func TestSortableInfinities(t *testing.T) {
 		t.Errorf("unserialise(-Inf) = %v", got)
 	}
 	// NaN behaves like +Inf in Xapian's sortable_serialise (NaN < 0 is false).
+	// 在 Xapian 的 sortable_serialise 中，NaN 的行为与 +Inf 相同（NaN < 0 为假）。
 	nan, err := SortableSerialise(math.NaN())
 	if err != nil || !bytes.Equal(nan, bytes.Repeat([]byte{0xff}, 9)) {
 		t.Errorf("NaN: got %x, err %v; want 9x ff", nan, err)
 	}
 	// Negative zero is encoded as zero.
+	// 负零被编码为零。
 	negZero, err := SortableSerialise(math.Copysign(0, -1))
 	if err != nil || !bytes.Equal(negZero, []byte{0x80}) {
 		t.Errorf("-0.0: got %x, err %v; want 80", negZero, err)
@@ -110,6 +113,7 @@ func sortableTestValues() []float64 {
 		1e300, math.MaxFloat64, math.Inf(1),
 	)
 	// Add powers of two and nearby values, plus deterministic random values.
+	// 加入 2 的幂及其邻近值，以及确定性的随机值。
 	for e := -1074; e <= 1023; e++ {
 		v := math.Ldexp(1, e)
 		vals = append(vals, v, -v, math.Nextafter(v, 0), -math.Nextafter(v, 0))
@@ -123,6 +127,7 @@ func sortableTestValues() []float64 {
 		}
 	}
 	// Deduplicate (by bit pattern, treating -0.0 as 0.0 as Xapian does).
+	// 去重（按位模式，并像 Xapian 那样把 -0.0 当作 0.0）。
 	seen := make(map[uint64]bool, len(vals))
 	uniq := vals[:0]
 	for _, v := range vals {
@@ -147,7 +152,7 @@ func TestSortableRoundTrip(t *testing.T) {
 		dec := SortableUnserialise(enc)
 		want := math.Float64bits(v)
 		if v == 0 {
-			want = 0 // -0.0 is encoded as +0.0 (0x80)
+			want = 0 // -0.0 is encoded as +0.0 (0x80)（中文：-0.0 被编码为 +0.0（0x80））
 		}
 		if math.Float64bits(dec) != want {
 			t.Errorf("roundtrip(%v) = %v (encoded %x)", v, dec, enc)
@@ -158,6 +163,7 @@ func TestSortableRoundTrip(t *testing.T) {
 func TestSortableOrdering(t *testing.T) {
 	vals := sortableTestValues()
 	// Sort ascending by numeric value (NaN excluded).
+	// 按数值升序排序（已排除 NaN）。
 	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
 
 	var prev []byte
@@ -176,6 +182,7 @@ func TestSortableOrdering(t *testing.T) {
 
 func TestSortableUnserialiseShortInput(t *testing.T) {
 	// numfromstr returns 0 for out-of-range bytes; short inputs must not panic.
+	// numfromstr 对越界字节返回 0；短输入不得触发 panic。
 	for n := 0; n <= 9; n++ {
 		data := bytes.Repeat([]byte{0xa0}, n)
 		_ = SortableUnserialise(data)

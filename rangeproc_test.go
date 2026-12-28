@@ -10,6 +10,8 @@ import (
 // TestNumberRangeProcessorSearch replicates libxapian's qp_range3: every
 // "start..end" window over a -10..20 step 0.5 number line returns exactly the
 // values in the window.
+// TestNumberRangeProcessorSearch 复现 libxapian 的 qp_range3：在 -10..20、步长 0.5
+// 的数轴上，每个 "start..end" 窗口都恰好返回窗口内的值。
 func TestNumberRangeProcessorSearch(t *testing.T) {
 	db, err := OpenWritable(filepath.Join(t.TempDir(), "range.db"))
 	if err != nil {
@@ -67,6 +69,8 @@ func TestNumberRangeProcessorSearch(t *testing.T) {
 	}
 	// A prefix ("size:1..5") and open ends ("5..", "..5") follow
 	// Xapian::NumberValueRangeProcessor semantics.
+	// 带前缀（"size:1..5"）和开放端点（"5.."、"..5"）遵循
+	// Xapian::NumberValueRangeProcessor 语义。
 	qp2, _ := NewQueryParser()
 	qp2.AddValueRangeProcessor(NewNumberValueRangeProcessor(1, "size:"))
 	for q, want := range map[string]int{"size:-10..-8": 5, "size:19.5..": 2, "size:..-9.5": 2, "size:5..1": 0} {
@@ -82,9 +86,11 @@ func TestNumberRangeProcessorSearch(t *testing.T) {
 		}
 	}
 	// Ranges combine as filters with free text.
+	// 范围与自由文本结合为过滤条件。
 	n, _ := qp2.Parse("v size:-1..1", FlagDefault)
 	// The bounds are sortable-serialised numbers; the shape must be
 	// "v FILTER VALUE_RANGE 1 ..".
+	// 边界是经 sortable 序列化的数字；其形状必须是 "v FILTER VALUE_RANGE 1 .."。
 	if got := diffDescribe(n.node); !strings.HasPrefix(got, "(v@1 FILTER VALUE_RANGE 1 ") {
 		t.Fatalf("combined = %q", got)
 	}
@@ -96,6 +102,8 @@ func TestNumberRangeProcessorSearch(t *testing.T) {
 	// A value with a ':' that no range processor accepts is lexed as
 	// ordinary text (libxapian: "Might be a boolean filter with .. in"),
 	// not an error.
+	// 含有 ':' 但不被任何范围处理器接受的值会按普通文本做词法分析
+	// （libxapian："Might be a boolean filter with .. in"），而不是报错。
 	for _, q := range []string{"size:1..x", "size:abc..5"} {
 		n, err := qp2.Parse(q, FlagDefault)
 		if err != nil {
@@ -134,6 +142,7 @@ func TestDateRangeProcessorForms(t *testing.T) {
 		}
 	}
 	// Mixed date forms are not a range; the lexer falls back to text.
+	// 混合日期格式不构成范围；词法分析器回退为文本。
 	for _, q := range []string{"date:1999-03-12..2001", "date:2002..2001-04-14"} {
 		n, err := qp.Parse(q, FlagDefault)
 		if err != nil {
@@ -162,6 +171,8 @@ func TestStopperStrategies(t *testing.T) {
 	}
 	// Default (StopStemmed): stop words vanish from free text but not from
 	// phrases or boolean operands; an all-stop-word group is kept.
+	// 默认（StopStemmed）：停用词从自由文本中消失，但在短语或布尔操作数中保留；
+	// 全为停用词的一组会被保留。
 	if got := parse(mk(StopStemmed), "the cat a dog"); got != "(cat@2 OR dog@4)" {
 		t.Errorf("stemmed: %s", got)
 	}
@@ -175,6 +186,7 @@ func TestStopperStrategies(t *testing.T) {
 		t.Errorf("stemmed all-stop group: %s", got)
 	}
 	// StopAll removes stop words everywhere.
+	// StopAll 在所有位置移除停用词。
 	if got := parse(mk(StopAll), "the cat a dog"); got != "(cat@2 OR dog@4)" {
 		t.Errorf("all: %s", got)
 	}
@@ -185,6 +197,7 @@ func TestStopperStrategies(t *testing.T) {
 		t.Errorf("all group: %s", got)
 	}
 	// StopNone ignores the stopper.
+	// StopNone 忽略停用词处理器。
 	if got := parse(mk(StopNone), "the cat a dog"); got != "(the@1 OR cat@2 OR a@3 OR dog@4)" {
 		t.Errorf("none: %s", got)
 	}

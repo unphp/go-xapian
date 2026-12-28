@@ -8,6 +8,8 @@ import (
 
 // benchWideOR builds a 30k-document glass database with skewed term
 // frequencies and measures a 3-term OR of frequent terms (top 10).
+// benchWideOR 构建一个含 3 万篇文档、词频分布偏斜的 glass 数据库，
+// 并测量三个高频词的 OR 查询（取前 10 条）的耗时。
 func benchWideOR(b *testing.B) {
 	dir := b.TempDir() + "/wide.glass"
 	db, err := OpenWritableGlass(dir)

@@ -8,6 +8,8 @@ import (
 
 // collapseDB builds documents whose slot-0 value is a group letter; weight
 // decreases with docid so ranking order is 1,2,3,...; groups: a a b c a "" "".
+// collapseDB 构建 slot-0 值为分组字母的文档；权重
+// 随 docid 递减，因此排名顺序为 1,2,3,...；分组：a a b c a "" ""。
 func collapseDB(t *testing.T) *Database {
 	t.Helper()
 	db, err := OpenWritable(filepath.Join(t.TempDir(), "collapse.db"))
@@ -18,6 +20,7 @@ func collapseDB(t *testing.T) *Database {
 	for i := 1; i <= 7; i++ {
 		doc, _ := NewDocument()
 		// Doc 1 has the term 4 times, doc 2 three times, ... so weights descend.
+		// 文档 1 中该词项出现 4 次，文档 2 出现 3 次，……使权重递减。
 		if err := doc.AddTerm("hit", uint32(8-i)); err != nil {
 			t.Fatal(err)
 		}
@@ -63,6 +66,7 @@ func TestCollapseKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Best per group; docs without a value are never collapsed.
+	// 每组取最优；没有值的文档绝不会被折叠。
 	if got := ids(ms); len(got) != 5 || got[0] != 1 || got[1] != 3 || got[2] != 4 || got[3] != 6 || got[4] != 7 {
 		t.Fatalf("collapsed ids = %v", got)
 	}
@@ -78,6 +82,7 @@ func TestCollapseKey(t *testing.T) {
 		t.Fatalf("doc 3 collapse count = %d, want 0", it.CollapseCount)
 	}
 	// collapse_max = 2 keeps two per group.
+	// collapse_max = 2 时每组保留两个。
 	enq2, _ := NewEnquire(db)
 	enq2.SetQuery(q)
 	enq2.SetCollapseKey(0, 2)
@@ -86,11 +91,13 @@ func TestCollapseKey(t *testing.T) {
 		t.Fatalf("collapse_max=2 ids = %v", got)
 	}
 	// Paging applies after collapsing.
+	// 分页在折叠之后应用。
 	ms3, _ := enq.GetMSet(1, 2)
 	if got := ids(ms3); len(got) != 2 || got[0] != 3 || got[1] != 4 {
 		t.Fatalf("page ids = %v", got)
 	}
 	// collapse_max 0 disables collapsing.
+	// collapse_max 为 0 时禁用折叠。
 	enq.SetCollapseKey(0, 0)
 	ms4, _ := enq.GetMSet(0, 100)
 	if len(ids(ms4)) != 7 {
@@ -120,6 +127,7 @@ func TestCutoffs(t *testing.T) {
 		t.Fatalf("weight cutoff 2.0 kept %d, want %d", ms.Len(), want)
 	}
 	// Percent cutoff: keep matches with weight >= 60% of the top.
+	// 百分比截断：保留权重 >= 最高权重 60% 的匹配。
 	var wantP int
 	for i := 0; i < all.Len(); i++ {
 		it, _ := all.Item(i)

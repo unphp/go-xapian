@@ -7,6 +7,8 @@ import (
 
 // Golden vectors produced with OpenCC 1.1.9 (`opencc -c t2s`); the full-width
 // line is our own extension (OpenCC leaves it alone).
+// 基准向量由 OpenCC 1.1.9（`opencc -c t2s`）生成；其中全角一行是我们自己的
+// 扩展（OpenCC 不会处理它）。
 func TestChineseNormaliserGolden(t *testing.T) {
 	for _, c := range [][2]string{
 		{"繁體中文", "繁体中文"},
@@ -26,6 +28,7 @@ func TestChineseNormaliserGolden(t *testing.T) {
 	}
 	// Latin words and already-simplified text are untouched, and the result is
 	// stable (idempotent).
+	// 拉丁词与已是简体的文本保持不变，且结果稳定（幂等）。
 	for _, s := range []string{"Running quickly", "简体中文", "x86_64 3.14", ""} {
 		if got := normalizeChinese(s); got != s {
 			t.Errorf("normalize(%q) = %q, want unchanged", s, got)
@@ -42,6 +45,7 @@ func TestChineseNormaliserGolden(t *testing.T) {
 		t.Fatalf("Stem(\"chinese\").stem = %q", got)
 	}
 	// Unknown languages still fail like libxapian.
+	// 未知语言仍会像 libxapian 一样失败。
 	if _, err := NewStem("klingon"); !IsTypeError(err, "InvalidArgumentError") {
 		t.Fatalf("NewStem(klingon) = %v, want InvalidArgumentError", err)
 	}
@@ -49,6 +53,8 @@ func TestChineseNormaliserGolden(t *testing.T) {
 
 // TestChineseNormaliserIndexAndQuery indexes traditional-Chinese product
 // names and finds them with simplified and full-width queries.
+// TestChineseNormaliserIndexAndQuery 索引繁体中文商品名，并用简体与全角
+// 查询将其找出。
 func TestChineseNormaliserIndexAndQuery(t *testing.T) {
 	db, err := OpenWritable(t.TempDir() + "/zh.db")
 	if err != nil {
@@ -76,6 +82,7 @@ func TestChineseNormaliserIndexAndQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No "Z" terms were generated for the Chinese stemmer.
+	// 中文词干器没有生成 "Z" 词项。
 	for _, term := range db.AllTerms() {
 		if strings.HasPrefix(term, "Z跑") || strings.HasPrefix(term, "Z繁") {
 			t.Fatalf("unexpected Z term %q", term)
@@ -107,6 +114,9 @@ func TestChineseNormaliserIndexAndQuery(t *testing.T) {
 	// CJK n-gram queries are ANDs of every unigram/bigram, so a simplified
 	// query matches where the grams survive normalisation ("電腦詞典" ->
 	// "电脑词典"); the 繁/简 unigrams themselves differ and are not shared.
+	// CJK n-gram 查询是每个 unigram/bigram 的 AND，因此简体查询只有在 n-gram
+	// 经归一化后仍存留时才会匹配（"電腦詞典" -> "电脑词典"）；繁/简 unigram
+	// 本身不同，不会被共享。
 	if got := search("电脑词典"); len(got) != 1 {
 		t.Fatalf("simplified query for traditional name: %v", got)
 	}
@@ -121,6 +131,7 @@ func TestChineseNormaliserIndexAndQuery(t *testing.T) {
 	}
 	// English stemming is not applied by the Chinese stemmer: the raw term
 	// "running" is indexed and matched as-is.
+	// 中文词干器不应用英文词干化：原词 "running" 按原样索引和匹配。
 	if got := search("running"); len(got) != 1 {
 		t.Fatalf("latin word under chinese stemmer: %v", got)
 	}

@@ -3,6 +3,8 @@
 //
 // Ported from xapian-core 2.2.1: api/sortableserialise.cc.
 // sortable serialisation
+// 移植自 xapian-core 2.2.1：api/sortableserialise.cc。
+// 可排序序列化。
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian
@@ -17,9 +19,17 @@ import (
 // The encoding preserves numeric order under lexicographic byte comparison:
 // negative infinity -> "" < negative values < 0x80 ("zero") < positive
 // values < 0xff...ff (positive infinity).  Trailing zero bytes are stripped.
+// 用于浮点值的排序函数，与 Xapian 2.2.1 的
+// Xapian::sortable_serialise 和 Xapian::sortable_unserialise 逐字节一致。
+//
+// 该编码在按字节字典序比较时保持数值顺序：
+// 负无穷 -> "" < 负数 < 0x80（“零”）< 正数
+// < 0xff...ff（正无穷）。末尾的零字节会被去掉。
 
 // byteAt returns data[pos] or 0 when pos is outside data (matching C++'s
 // numfromstr helper).
+// byteAt 返回 data[pos]，pos 超出 data 范围时返回 0（与 C++ 的
+// numfromstr 辅助函数一致）。
 func byteAt(data []byte, pos int) byte {
 	if pos < 0 || pos >= len(data) {
 		return 0
@@ -30,18 +40,23 @@ func byteAt(data []byte, pos int) byte {
 // SortableSerialise encodes value into a byte string whose lexicographic order
 // matches the numeric order of the values, following Xapian's algorithm.
 // The returned error is always nil; it exists for API compatibility.
+// SortableSerialise 将 value 编码为字节串，其字典序
+// 与数值顺序一致，遵循 Xapian 的算法。
+// 返回的错误始终为 nil；保留它是为了 API 兼容。
 func SortableSerialise(value float64) ([]byte, error) {
 	// Handle infinities and NaN first: frexp() has an unspecified exponent
 	// for those values.
+	// 先处理无穷大和 NaN：frexp() 对这类值的指数
+	// 未作规定。
 	if math.IsInf(value, 0) || math.IsNaN(value) {
 		if value < 0 {
-			return nil, nil // negative infinity
+			return nil, nil // negative infinity（中文：负无穷）
 		}
 		buf := make([]byte, 9)
 		for i := range buf {
 			buf[i] = 0xff
 		}
-		return buf, nil // positive infinity (and NaN)
+		return buf, nil // positive infinity (and NaN)（中文：正无穷（以及 NaN））
 	}
 
 	mantissa, exponent := math.Frexp(value)
@@ -68,12 +83,17 @@ func SortableSerialise(value float64) ([]byte, error) {
 	// Sm: sign of mantissa (1 = positive/zero, 0 = negative)
 	// Se: sign of exponent (Sm for positive/zero, !Sm for negative)
 	// Le: length of exponent (!Se for 3 bits, Se for 11 bits)
+	// 首字节的编码：[ Sm | Se | Le | 指数位 / ... ]
+	// Sm：尾数符号（1 = 正/零，0 = 负）
+	// Se：指数符号（正/零时为 Sm，负时为 !Sm）
+	// Le：指数长度（!Se 表示 3 位，Se 表示 11 位）
 	var next byte = 0xe0
 	if negative {
 		next = 0
 	}
 
 	// Bias the exponent by 8 so small integers get short encodings.
+	// 将指数偏移 8，使小整数获得较短的编码。
 	exponent -= 8
 	exponentNegative := exponent < 0
 	if exponentNegative {
@@ -103,6 +123,7 @@ func SortableSerialise(value float64) ([]byte, error) {
 	}
 
 	// Convert the 52 (or 53) bits of the mantissa into two 32-bit words.
+	// 将尾数的 52（或 53）位转换为两个 32 位字。
 	if negative {
 		mantissa *= 1 << 26
 	} else {
@@ -110,10 +131,11 @@ func SortableSerialise(value float64) ([]byte, error) {
 	}
 	word1 := uint32(mantissa)
 	mantissa -= float64(word1)
-	word2 := uint32(mantissa * 4294967296.0) // 1<<32
+	word2 := uint32(mantissa * 4294967296.0) // 1<<32（中文：1<<32，即 2 的 32 次方）
 
 	if negative {
 		// Negating the mantissa reverses the order for negative numbers.
+		// 对负数而言，对尾数取负会反转顺序。
 		word1 = -word1
 		if word2 != 0 {
 			word1++
@@ -148,12 +170,16 @@ func SortableSerialise(value float64) ([]byte, error) {
 
 // SortableUnserialise decodes a byte string produced by SortableSerialise back
 // into its float64 value, matching Xapian::sortable_unserialise.
+// SortableUnserialise 将由 SortableSerialise 生成的字节串解码回
+// 其 float64 值，与 Xapian::sortable_unserialise 一致。
 func SortableUnserialise(data []byte) float64 {
 	// Zero.
+	// 零。
 	if len(data) == 1 && data[0] == 0x80 {
 		return 0.0
 	}
 	// Positive infinity.
+	// 正无穷。
 	if len(data) == 9 {
 		allFF := true
 		for _, b := range data {
@@ -167,6 +193,7 @@ func SortableUnserialise(data []byte) float64 {
 		}
 	}
 	// Negative infinity.
+	// 负无穷。
 	if len(data) == 0 {
 		return math.Inf(-1)
 	}

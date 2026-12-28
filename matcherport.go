@@ -9,6 +9,12 @@
 // (api/enquire.cc: the default check_at_least, the empty-query MSet).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：backends/glass/glass_database.cc（读侧的
+// Database::Internal 方法：open_leaf_postlist、open_allterms、
+// open_value_list、get_doclength、get_unique_terms、get_wdfdocmax、
+// version 文件统计信息和 get_used_docid_range），作为匹配器移植版看到的
+// ShardDB，以及 Enquire::Internal::get_mset 的参数处理
+// （api/enquire.cc：默认的 check_at_least、空查询的 MSet）。
 
 package xapian
 
@@ -23,10 +29,15 @@ import (
 // portedMatcher selects the ported matcher for local glass databases; set
 // XAPIAN_LEGACY_EVALUATOR=1 to use the original set-based evaluator instead
 // (three-way comparison during the port).
+// portedMatcher 为本地 glass 数据库选择已移植的匹配器；设置
+// XAPIAN_LEGACY_EVALUATOR=1 可改用原有的基于集合的求值器
+// （移植期间用于三方比较）。
 var portedMatcher = os.Getenv("XAPIAN_LEGACY_EVALUATOR") == ""
 
 // glassShard adapts a read-only glass database to matcher.ShardDB.  All
 // table access goes through the handle's read lock, one call at a time.
+// glassShard 将只读 glass 数据库适配为 matcher.ShardDB。所有表访问都
+// 通过句柄的读锁进行，每次只进行一次调用。
 type glassShard struct {
 	gs       *glassStorage
 	lock     func()
@@ -40,6 +51,8 @@ type glassShard struct {
 
 // newGlassShard wraps a locked glass storage.  Every method takes the lock
 // for its own duration (the lock is not reentrant).
+// newGlassShard 包装一个已加锁的 glass 存储。每个方法只在自身执行期间
+// 持锁（该锁不可重入）。
 func newGlassShard(l *lockedGlassStorage) *glassShard {
 	gs := l.glassStorage
 	s := &glassShard{gs: gs, postlist: gs.tables[glass.Postlist], termlist: gs.tables[glass.Termlist], position: gs.tables[glass.Position]}
@@ -53,10 +66,12 @@ func (s *glassShard) DocCount() uint32 { return s.gs.version.DocCount }
 func (s *glassShard) TotalLength() uint64 { return s.gs.version.TotalLen }
 
 // GetUsedDocIDRange is GlassDatabase::get_used_docid_range.
+// GetUsedDocIDRange 即 GlassDatabase::get_used_docid_range。
 func (s *glassShard) GetUsedDocIDRange() (uint32, uint32) {
 	last := s.gs.version.LastDocID
 	if last == s.gs.version.DocCount {
 		// Contiguous range starting at 1.
+		// 从 1 开始的连续范围。
 		return 1, last
 	}
 	s.lock()
@@ -65,6 +80,8 @@ func (s *glassShard) GetUsedDocIDRange() (uint32, uint32) {
 	if err != nil {
 		// GlassDatabase::get_used_docid_range throws in libxapian; the match
 		// boundary turns the panic into the public error.
+		// GlassDatabase::get_used_docid_range 在 libxapian 中抛出异常；
+		// 匹配边界把这个 panic 转换为对外错误。
 		panic(err)
 	}
 	return first, l
@@ -74,6 +91,7 @@ func (s *glassShard) DocLengthLowerBound() uint32 { return s.gs.version.DocLenLB
 func (s *glassShard) DocLengthUpperBound() uint32 { return s.gs.version.DocLenUB }
 
 // UniqueTermsLowerBound is GlassVersionFile::get_unique_terms_lower_bound.
+// UniqueTermsLowerBound 即 GlassVersionFile::get_unique_terms_lower_bound。
 func (s *glassShard) UniqueTermsLowerBound() uint32 {
 	v := s.gs.version
 	if v.TotalLen == 0 {
@@ -83,10 +101,13 @@ func (s *glassShard) UniqueTermsLowerBound() uint32 {
 }
 
 // UniqueTermsUpperBound is Database::Internal::get_unique_terms_upper_bound.
+// UniqueTermsUpperBound 即 Database::Internal::get_unique_terms_upper_bound。
 func (s *glassShard) UniqueTermsUpperBound() uint32 { return s.gs.version.DocLenUB }
 
 // GetDoclength is GlassDatabase::get_doclength through the cached doclen
 // postlist (GlassPostListTable::get_doclength).
+// GetDoclength 通过缓存的 doclen 倒排表实现 GlassDatabase::get_doclength
+// （GlassPostListTable::get_doclength）。
 func (s *glassShard) GetDoclength(did uint32) uint32 {
 	s.lock()
 	defer s.unlock()
@@ -104,6 +125,7 @@ func (s *glassShard) GetDoclength(did uint32) uint32 {
 }
 
 // GetUniqueTerms is GlassDatabase::get_unique_terms.
+// GetUniqueTerms 即 GlassDatabase::get_unique_terms。
 func (s *glassShard) GetUniqueTerms(did uint32) uint32 {
 	s.lock()
 	defer s.unlock()
@@ -119,6 +141,7 @@ func (s *glassShard) GetUniqueTerms(did uint32) uint32 {
 
 // GetWdfdocmax is GlassDatabase::get_wdfdocmax: the largest wdf in the
 // document's term list.
+// GetWdfdocmax 即 GlassDatabase::get_wdfdocmax：文档词表中最大的 wdf。
 func (s *glassShard) GetWdfdocmax(did uint32) uint32 {
 	s.lock()
 	defer s.unlock()
@@ -146,6 +169,7 @@ func (s *glassShard) GetWdfdocmax(did uint32) uint32 {
 }
 
 // GetFreqs is GlassDatabase::get_freqs.
+// GetFreqs 即 GlassDatabase::get_freqs。
 func (s *glassShard) GetFreqs(term string) (uint32, uint32) {
 	s.lock()
 	defer s.unlock()
@@ -157,9 +181,11 @@ func (s *glassShard) GetFreqs(term string) (uint32, uint32) {
 }
 
 // HasPositions is GlassDatabase::has_positions.
+// HasPositions 即 GlassDatabase::has_positions。
 func (s *glassShard) HasPositions() bool { return !s.position.Empty() }
 
 // OpenLeafPostList is GlassDatabase::open_leaf_postlist.
+// OpenLeafPostList 即 GlassDatabase::open_leaf_postlist。
 func (s *glassShard) OpenLeafPostList(term string, needReadPos bool) *matcher.LeafPostList {
 	s.lock()
 	defer s.unlock()
@@ -170,9 +196,11 @@ func (s *glassShard) OpenLeafPostList(term string, needReadPos bool) *matcher.Le
 		}
 		if s.gs.version.LastDocID == doccount {
 			// ContiguousAllDocsPostList(doccount)
+			// 对应 ContiguousAllDocsPostList(doccount)。
 			return matcher.NewLeafPostListContiguous(glass.NewContiguousAllDocsPostList(doccount))
 		}
 		// GlassAllDocsPostList(db, doccount)
+		// 对应 GlassAllDocsPostList(db, doccount)。
 		pl := glass.OpenPostList(s.postlist, s.position, "")
 		pl.SetAllDocs(doccount)
 		return matcher.NewLeafPostList(pl, "")
@@ -185,12 +213,14 @@ func (s *glassShard) OpenLeafPostList(term string, needReadPos bool) *matcher.Le
 }
 
 // OpenAllTerms is GlassDatabase::open_allterms(prefix).
+// OpenAllTerms 即 GlassDatabase::open_allterms(prefix)。
 func (s *glassShard) OpenAllTerms(prefix string) matcher.TermListIter {
 	return &glassTerms{list: glass.NewAllTermsList(s.postlist, prefix), lock: s.lock, unlock: s.unlock}
 }
 
 // Release is ~GlassAllTermsList (the cursor's block buffer returns to the
 // pool).
+// Release 即 ~GlassAllTermsList（游标的块缓冲归还到池中）。
 func (g *glassTerms) Release() {
 	if r, ok := g.list.(interface{ Release() }); ok {
 		g.lock()
@@ -200,6 +230,7 @@ func (g *glassTerms) Release() {
 }
 
 // OpenValueList is GlassDatabase::open_value_list(slot).
+// OpenValueList 即 GlassDatabase::open_value_list(slot)。
 func (s *glassShard) OpenValueList(slot uint32) matcher.ValueListIter {
 	return &glassValues{list: glass.NewValueList(s.postlist, slot), lock: s.lock, unlock: s.unlock}
 }
@@ -212,6 +243,7 @@ func (s *glassShard) valueManager() *glass.ValueManager {
 }
 
 // GetValueLowerBound is GlassDatabase::get_value_lower_bound.
+// GetValueLowerBound 即 GlassDatabase::get_value_lower_bound。
 func (s *glassShard) GetValueLowerBound(slot uint32) string {
 	s.lock()
 	defer s.unlock()
@@ -223,6 +255,7 @@ func (s *glassShard) GetValueLowerBound(slot uint32) string {
 }
 
 // GetValueUpperBound is GlassDatabase::get_value_upper_bound.
+// GetValueUpperBound 即 GlassDatabase::get_value_upper_bound。
 func (s *glassShard) GetValueUpperBound(slot uint32) string {
 	s.lock()
 	defer s.unlock()
@@ -234,6 +267,7 @@ func (s *glassShard) GetValueUpperBound(slot uint32) string {
 }
 
 // GetValueFreq is GlassDatabase::get_value_freq.
+// GetValueFreq 即 GlassDatabase::get_value_freq。
 func (s *glassShard) GetValueFreq(slot uint32) uint32 {
 	s.lock()
 	defer s.unlock()
@@ -245,6 +279,7 @@ func (s *glassShard) GetValueFreq(slot uint32) uint32 {
 }
 
 // OpenTermList is GlassDatabase::open_term_list(did).
+// OpenTermList 即 GlassDatabase::open_term_list(did)。
 func (s *glassShard) OpenTermList(did uint32) matcher.DocTermListIter {
 	s.lock()
 	tl, err := glass.NewDocTermList(s.termlist, s.postlist, s.position, did)
@@ -260,6 +295,8 @@ func (s *glassShard) OpenTermList(did uint32) matcher.DocTermListIter {
 
 // glassTerms serialises access to a glass term iterator (the handle's read
 // lock is not reentrant, so it is taken per call).
+// glassTerms 串行化对 glass 词表迭代器的访问（句柄的读锁不可重入，
+// 因此每次调用都获取一次锁）。
 type glassTerms struct {
 	list interface {
 		Next() (bool, error)
@@ -284,12 +321,14 @@ func (g *glassTerms) SkipTo(term string) (bool, error) {
 func (g *glassTerms) CurrentTerm() string { return g.list.CurrentTerm() }
 
 // glassValues serialises access to a glass value stream.
+// glassValues 串行化对 glass 值流的访问。
 type glassValues struct {
 	list         *glass.ValueList
 	lock, unlock func()
 }
 
 // Release is ~GlassValueList (the cursor's block buffer returns to the pool).
+// Release 即 ~GlassValueList（游标的块缓冲归还到池中）。
 func (v *glassValues) Release() {
 	v.lock()
 	defer v.unlock()
@@ -320,11 +359,14 @@ func (g *glassValues) GetValue() string { return g.list.GetValue() }
 
 // toMatcherQuery converts the public query tree into the matcher's Query
 // (the parameters Xapian::Query::Internal's subclasses carry).
+// toMatcherQuery 将公开的查询树转换为匹配器的 Query
+// （Xapian::Query::Internal 各子类所携带的参数）。
 func toMatcherQuery(n *queryNode) *matcher.Query {
 	q := &matcher.Query{}
 	switch n.op {
 	case opTerm:
 		// QueryTerm's wqf defaults to 1.
+		// QueryTerm 的 wqf 默认为 1。
 		q.Op, q.Term, q.Pos, q.Wqf = matcher.QTerm, n.term, n.pos, 1
 	case OpAnd, OpOr, OpAndNot, OpXor, OpAndMaybe, OpFilter, OpSynonym, OpEliteSet:
 		q.Op = map[QueryOp]matcher.QueryOpK{OpAnd: matcher.QAnd, OpOr: matcher.QOr, OpAndNot: matcher.QAndNot,
@@ -337,6 +379,8 @@ func toMatcherQuery(n *queryNode) *matcher.Query {
 		// The parser stores the slop (window - 1); a NEAR/ADJ without a
 		// window is window 10.  QueryWindowed's window is the span in
 		// positions: n_subqueries + slop.
+		// 解析器保存 slop（window - 1）；没有 window 的 NEAR/ADJ 的 window 为 10。
+		// QueryWindowed 的 window 是位置跨度：n_subqueries + slop。
 		slop := n.distance
 		if slop == defaultPositionalWindow {
 			slop = 9
@@ -387,6 +431,13 @@ func toMatcherQuery(n *queryNode) *matcher.Query {
 // as a panic (libxapian throws Xapian::DatabaseModifiedError here) into an
 // error, so a concurrent writer's commit surfaces as DatabaseModifiedError to
 // the caller, which can reopen and retry.
+// matchPorted 为本地 glass 数据库运行已移植的匹配器。如果请求需要移植版
+// 尚不具备的功能（折叠键、匹配 spy、非默认 BM25 参数、远程或多数据库
+// 句柄），则返回 ok=false，让调用方可以回退。
+// matchPorted 运行已移植的匹配器，并将移植版以 panic 抛出的读错误
+// （libxapian 在此抛出 Xapian::DatabaseModifiedError）转换为 error，
+// 这样并发写者的提交会以 DatabaseModifiedError 呈现给调用方，调用方
+// 可以重新打开并重试。
 func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (ms *MSet, handled bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -409,6 +460,10 @@ func (e *Enquire) matchPorted(first, maxItems uint, allowPruning bool) (ms *MSet
 // the match (libxapian throws Xapian::DatabaseModifiedError here): the
 // postlist guard reports read errors as raw glass errors, and
 // GlassPostList::init and friends throw (panic here).
+// mapMatcherError 返回匹配期间抛出的 glass 读错误对应的公开错误
+// （libxapian 在此抛出 Xapian::DatabaseModifiedError）：倒排表守卫
+// 将读错误报告为原始 glass 错误，而 GlassPostList::init 等函数会抛出
+// 异常（这里为 panic）。
 func mapMatcherError(err error) error {
 	if IsTypeError(err, "DatabaseModifiedError") || errors.Is(err, glass.ErrDatabaseModified) {
 		return newError("DatabaseModifiedError", "%v", err)
@@ -430,6 +485,7 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 		if e.keyMaker != nil || e.matchDecider != nil {
 			// The original evaluator of this package's own format has no
 			// counterpart of these (they are matcher features).
+			// 本包自有格式的原始求值器没有这些功能（它们是匹配器的功能）。
 			return nil, true, ErrKeyMakerNeedsPortedMatcher
 		}
 		return nil, false, nil
@@ -440,6 +496,7 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 		shards = []matcher.ShardDB{newGlassShard(st)}
 	case *multiStorage:
 		// A multi-database: every shard must be a local glass database.
+		// 多数据库：每个分片都必须是本地 glass 数据库。
 		for _, sh := range st.shards {
 			l, ok := sh.(*lockedGlassStorage)
 			if !ok {
@@ -451,6 +508,7 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 		return nil, false, nil
 	}
 	// Enquire::Internal::get_mset: an empty query yields an empty MSet.
+	// Enquire::Internal::get_mset：空查询产生空的 MSet。
 	if e.query == nil {
 		return &MSet{db: e.db}, true, nil
 	}
@@ -462,6 +520,8 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 	qlen := uint32(queryLength(e.query))
 	// Xapian::BM25Weight(k1, k2 = 0, k3 = 1, b, min_normlen); a zero Enquire
 	// field means the default.
+	// Xapian::BM25Weight(k1, k2 = 0, k3 = 1, b, min_normlen)；Enquire 字段
+	// 为零表示使用默认值。
 	k1, b, minNormlen := e.bm25K1, e.bm25B, e.bm25MinNormlen
 	if k1 == 0 {
 		k1 = 1.0
@@ -476,6 +536,8 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 
 	// first = min(first, docs); maxitems = min(maxitems, docs - first);
 	// checkatleast = min(checkatleast, docs); checkatleast = max(checkatleast, first + maxitems).
+	// 边界计算：first = min(first, docs)；maxitems = min(maxitems, docs - first)；
+	// checkatleast = min(checkatleast, docs)；checkatleast = max(checkatleast, first + maxitems)。
 	var docs uint32
 	for _, sh := range shards {
 		docs += sh.DocCount()
@@ -507,6 +569,7 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 	}
 	if e.keyMaker != nil {
 		// sort_functor set: sort_by is VAL, VAL_REL or REL_VAL.
+		// 设置了 sort_functor：sort_by 为 VAL、VAL_REL 或 REL_VAL。
 		switch e.keyMakerMode {
 		case keyMakerVal:
 			sortBy = matcher.SortVal
@@ -526,6 +589,8 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 	if len(e.matchSpies) != 0 {
 		// SpyMaster::operator()(doc, weight): the spies receive the document
 		// (its values, data and terms) at the matched docid.
+		// SpyMaster::operator()(doc, weight)：spy 在匹配到的 docid 处接收
+		// 文档（其值、数据和词项）。
 		spies = append(spies, func(did uint32, weight float64) {
 			doc, err := e.db.GetDocument(uint(did))
 			if err != nil {
@@ -539,6 +604,8 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 	}
 	// Enquire::Internal's match decider and key maker see the document
 	// at the matched docid.
+	// Enquire::Internal 的匹配判定器和键生成器在匹配到的 docid 处查看
+	// 文档。
 	var mdecider matcher.Decider
 	var sorter func(did uint32) string
 	if e.matchDecider != nil {
@@ -565,6 +632,7 @@ func (e *Enquire) matchPortedInner(first, maxItems uint, allowPruning bool) (*MS
 		if g, ok := sh.(*glassShard); ok {
 			// The match's postlists own leaf buffers; they are released
 			// when the match ends.
+			// 匹配使用的倒排表拥有叶子缓冲；它们会在匹配结束时释放。
 			g.postlist.BeginMatch()
 			defer g.postlist.EndMatch()
 		}

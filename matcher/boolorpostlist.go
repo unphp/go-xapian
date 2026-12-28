@@ -6,6 +6,8 @@
 // an OR of unweighted sublists kept as a min-heap by docid).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：matcher/boolorpostlist.{h,cc}（BoolOrPostList：
+// 以 docid 为键用最小堆维护的无权重子列表 OR）。
 
 package matcher
 
@@ -14,12 +16,14 @@ import (
 )
 
 // postListAndDocID is BoolOrPostList::PostListAndDocID.
+// postListAndDocID 是 BoolOrPostList::PostListAndDocID。
 type postListAndDocID struct {
 	pl  PostList
 	did uint32
 }
 
 // BoolOrPostList is class BoolOrPostList.
+// BoolOrPostList 对应 class BoolOrPostList。
 type BoolOrPostList struct {
 	did      uint32
 	plist    []postListAndDocID
@@ -27,6 +31,7 @@ type BoolOrPostList struct {
 }
 
 // NewBoolOrPostList is BoolOrPostList(pl_begin, pl_end, db_size).
+// NewBoolOrPostList 对应 BoolOrPostList(pl_begin, pl_end, db_size)。
 func NewBoolOrPostList(plist []PostList, dbSize uint32) *BoolOrPostList {
 	b := &BoolOrPostList{plist: make([]postListAndDocID, len(plist))}
 	scale := 1.0 / float64(dbSize)
@@ -45,6 +50,8 @@ func NewBoolOrPostList(plist []PostList, dbSize uint32) *BoolOrPostList {
 
 // forAllMatches is BoolOrPostList::for_all_matches: apply f to every heap
 // entry positioned on the current docid (the heap is walked as a tree).
+// forAllMatches 是 BoolOrPostList::for_all_matches：对堆中每个位于当前
+// docid 的表项应用 f（堆按树的方式遍历）。
 func (b *BoolOrPostList) forAllMatches(f func(PostList) (uint32, error)) (uint32, error) {
 	i := 0
 	var result uint32
@@ -79,18 +86,23 @@ func (b *BoolOrPostList) forAllMatches(f func(PostList) (uint32, error)) (uint32
 }
 
 // GetTermfreq is PostList::get_termfreq.
+// GetTermfreq 是 PostList::get_termfreq。
 func (b *BoolOrPostList) GetTermfreq() uint32 { return b.termfreq }
 
 // GetDocID is BoolOrPostList::get_docid.
+// GetDocID 是 BoolOrPostList::get_docid。
 func (b *BoolOrPostList) GetDocID() uint32 { return b.did }
 
 // GetWeight is BoolOrPostList::get_weight: always 0.
+// GetWeight 是 BoolOrPostList::get_weight：始终为 0。
 func (b *BoolOrPostList) GetWeight(docLen, uniqueTerms, wdfDocMax uint32) float64 { return 0 }
 
 // RecalcMaxWeight is BoolOrPostList::recalc_maxweight.
+// RecalcMaxWeight 是 BoolOrPostList::recalc_maxweight。
 func (b *BoolOrPostList) RecalcMaxWeight() float64 { return 0 }
 
 // Next is BoolOrPostList::next.
+// Next 是 BoolOrPostList::next。
 func (b *BoolOrPostList) Next(wMin float64) (PostList, error) {
 	for b.plist[0].did == b.did {
 		res, err := b.plist[0].pl.Next(0)
@@ -108,6 +120,8 @@ func (b *BoolOrPostList) Next(wMin float64) (PostList, error) {
 			}
 			// Heap::pop moves the finished list to the end; it is dropped
 			// below (delete plist[--n_kids].pl).
+			// Heap::pop 把已完成的列表移到末尾；它在下面被丢弃
+			// （delete plist[--n_kids].pl）。
 			heapPopDid(b.plist)
 			b.plist = b.plist[:len(b.plist)-1]
 			continue
@@ -125,6 +139,7 @@ func (b *BoolOrPostList) Next(wMin float64) (PostList, error) {
 }
 
 // SkipTo is BoolOrPostList::skip_to.
+// SkipTo 是 BoolOrPostList::skip_to。
 func (b *BoolOrPostList) SkipTo(didMin uint32, wMin float64) (PostList, error) {
 	if didMin <= b.did {
 		return nil, nil
@@ -170,9 +185,11 @@ func (b *BoolOrPostList) SkipTo(didMin uint32, wMin float64) (PostList, error) {
 }
 
 // AtEnd is BoolOrPostList::at_end.
+// AtEnd 是 BoolOrPostList::at_end。
 func (b *BoolOrPostList) AtEnd() bool { return false }
 
 // GetDocIDRange is BoolOrPostList::get_docid_range: the union.
+// GetDocIDRange 是 BoolOrPostList::get_docid_range：取并集。
 func (b *BoolOrPostList) GetDocIDRange() (first, last uint32) {
 	first, last = b.plist[0].pl.GetDocIDRange()
 	for _, e := range b.plist[1:] {
@@ -188,6 +205,7 @@ func (b *BoolOrPostList) GetDocIDRange() (first, last uint32) {
 }
 
 // Description is BoolOrPostList::get_description.
+// Description 是 BoolOrPostList::get_description。
 func (b *BoolOrPostList) Description() string {
 	var sb strings.Builder
 	sb.WriteString("BoolOrPostList(")
@@ -201,30 +219,36 @@ func (b *BoolOrPostList) Description() string {
 }
 
 // GetWDF is BoolOrPostList::get_wdf.
+// GetWDF 是 BoolOrPostList::get_wdf。
 func (b *BoolOrPostList) GetWDF() uint32 {
 	r, _ := b.forAllMatches(func(pl PostList) (uint32, error) { return pl.GetWDF(), nil })
 	return r
 }
 
 // CountMatchingSubqs is BoolOrPostList::count_matching_subqs.
+// CountMatchingSubqs 是 BoolOrPostList::count_matching_subqs。
 func (b *BoolOrPostList) CountMatchingSubqs() uint32 {
 	r, _ := b.forAllMatches(func(pl PostList) (uint32, error) { return pl.CountMatchingSubqs(), nil })
 	return r
 }
 
 // GatherPositionLists is BoolOrPostList::gather_position_lists.
+// GatherPositionLists 是 BoolOrPostList::gather_position_lists。
 func (b *BoolOrPostList) GatherPositionLists(orpos *OrPositionList) error {
 	_, err := b.forAllMatches(func(pl PostList) (uint32, error) { return 0, pl.GatherPositionLists(orpos) })
 	return err
 }
 
 // ReadPositionList is PostList::read_position_list.
+// ReadPositionList 是 PostList::read_position_list。
 func (b *BoolOrPostList) ReadPositionList() (PositionList, error) { return nil, ErrPositionsNotLeaf }
 
 // OpenPositionList is PostList::open_position_list.
+// OpenPositionList 是 PostList::open_position_list。
 func (b *BoolOrPostList) OpenPositionList() (PositionList, error) { return nil, ErrOpenPositionList }
 
 // Check is the PostList default.
+// Check 是 PostList 的默认实现。
 func (b *BoolOrPostList) Check(did uint32, wMin float64) (bool, PostList, error) {
 	return DefaultCheck(b, did, wMin)
 }

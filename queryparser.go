@@ -3,6 +3,8 @@
 //
 // Ported from xapian-core 2.2.1: queryparser/queryparser.lemony, queryparser lexer.cc.
 // query parser lexer and State
+// 移植自 xapian-core 2.2.1：queryparser/queryparser.lemony、queryparser lexer.cc。
+// 查询解析器词法分析器与 State。
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
 package xapian
@@ -31,11 +33,28 @@ import (
 // Like libxapian, a query that hits a syntax error is parsed again with all
 // boolean features disabled, which is how e.g. "a NEAR b c" degrades to a
 // plain word list.
+// QueryParser 的实现：忠实移植 libxapian 2.2.1 的查询解析器
+// （queryparser/queryparser.lemony）。它分为三部分：
+//
+//   - 查询构造辅助函数，遵循 Xapian::Query 的精确化简规则
+//     （MatchNothing/MatchAll 处理、AND/OR/XOR 链的展平、
+//     NEAR/PHRASE 的窗口默认值）。
+//   - 词法分析器，逐行移植自 lemony 的 main_lex_loop 与
+//     parse_term：字段前缀、love/hate 符号、括号、引号短语、
+//     隐式短语（a-b、a.b）、词项组、NEAR/ADJ、右侧截断、
+//     模糊后缀、FLAG_PARTIAL、词干规则与拼写纠正。
+//   - qpparse.go 中由 lemon 生成的 LALR 解析器，由词法分析器驱动。
+//
+// 与 libxapian 一样，遇到语法错误的查询会在禁用所有布尔特性后
+// 重新解析，因此例如 "a NEAR b c" 会退化为普通词列表。
 
 // ---------- Query construction (Xapian::Query semantics) ----------
+// ---------- 查询构造（Xapian::Query 语义） ----------
 
 // pq is a Query value: n == nil is the empty Query() (MatchNothing), a nil
 // *pq is a missing argument (bool_arg ::= .).
+// pq 是一个 Query 值：n == nil 表示空 Query()（MatchNothing），
+// 值为 nil 的 *pq 表示缺失参数（bool_arg ::= .）。
 type pq struct{ n *queryNode }
 
 func qMatchAll() *pq { return &pq{&queryNode{op: opTerm}} }
@@ -48,6 +67,8 @@ func (q *pq) empty() bool { return q == nil || q.n == nil }
 
 // qBranch builds Query(op, subs..., window) with Xapian::Query's
 // add_subquery()/done() rules.
+// qBranch 按 Xapian::Query 的 add_subquery()/done() 规则
+// 构造 Query(op, subs..., window)。
 func qBranch(op QueryOp, subs []*pq, window uint32) *pq {
 	var out []*queryNode
 	push := func(s *pq) {
@@ -74,11 +95,13 @@ func qBranch(op QueryOp, subs []*pq, window uint32) *pq {
 				case opTerm:
 					if s.n.term == "" {
 						// MatchAll has no positions.
+						// MatchAll 没有位置。
 						out, dead = nil, true
 						continue
 					}
 				case OpOr:
 					// Supported below NEAR/PHRASE.
+					// 在 NEAR/PHRASE 之下受支持。
 				default:
 					out, dead = nil, true
 					continue
@@ -128,10 +151,10 @@ func qBranch(op QueryOp, subs []*pq, window uint32) *pq {
 		for i, s := range subs {
 			if i > 0 {
 				if len(out) == 1 && out[0] == nil {
-					return &pq{} // MatchNothing AND_NOT x
+					return &pq{} // MatchNothing AND_NOT x（中文：MatchNothing 与 x 做 AND_NOT）
 				}
 				if s == nil || s.n == nil {
-					continue // x AND_NOT MatchNothing
+					continue // x AND_NOT MatchNothing（中文：x 与 MatchNothing 做 AND_NOT）
 				}
 				if s.n.op == OpScaleWeight {
 					out = append(out, s.n.sub[0])
@@ -169,12 +192,14 @@ func qScale(factor float64, sub *pq) *pq {
 	switch sub.n.op {
 	case OpValueRange, OpValueGe, OpValueLe:
 		// These always weigh 0, so OP_SCALE_WEIGHT has no effect.
+		// 这些操作符的权重恒为 0，因此 OP_SCALE_WEIGHT 不起作用。
 		return sub
 	}
 	return &pq{&queryNode{op: OpScaleWeight, scale: factor, sub: []*queryNode{sub.n}}}
 }
 
 // qOrEq is operator|=(o).
+// qOrEq 是 operator|=(o)。
 func qOrEq(a, b *pq) *pq {
 	if b.empty() {
 		return a
@@ -190,6 +215,7 @@ func qOrEq(a, b *pq) *pq {
 }
 
 // qAndEq is operator&=(o).
+// qAndEq 是 operator&=(o)。
 func qAndEq(a, b *pq) *pq {
 	if b.empty() {
 		return &pq{}
@@ -205,6 +231,7 @@ func qAndEq(a, b *pq) *pq {
 }
 
 // qXorEq is operator^=(o).
+// qXorEq 是 operator^=(o)。
 func qXorEq(a, b *pq) *pq {
 	if b.empty() {
 		return a
@@ -213,7 +240,7 @@ func qXorEq(a, b *pq) *pq {
 		return b
 	}
 	if a.n == b.n {
-		return &pq{} // q ^= q
+		return &pq{} // q ^= q（中文：q 与自身异或结果为空查询）
 	}
 	if a.n.op == OpXor {
 		a.n.sub = append(a.n.sub, b.n)
@@ -223,6 +250,7 @@ func qXorEq(a, b *pq) *pq {
 }
 
 // qAndNotEq is a &= ~b.
+// qAndNotEq 是 a &= ~b。
 func qAndNotEq(a, b *pq) *pq {
 	if a.empty() {
 		return &pq{}
@@ -234,6 +262,7 @@ func qAndNotEq(a, b *pq) *pq {
 }
 
 // qAddToQuery is the lemony add_to_query() helper.
+// qAddToQuery 是 lemony 的 add_to_query() 辅助函数。
 func qAddToQuery(q *pq, op QueryOp, term *pq) *pq {
 	if q == nil {
 		return term
@@ -250,10 +279,12 @@ func qAddToQuery(q *pq, op QueryOp, term *pq) *pq {
 func isPositionalOp(op QueryOp) bool { return op == OpNear || op == OpPhrase }
 
 // ---------- Parser state ----------
+// ---------- 解析器状态 ----------
 
 type qpProb struct {
 	query, love, hate *pq
 	// filters are VALUE_RANGE filters by grouping (the value slot).
+	// filters 是按分组（值槽位）索引的 VALUE_RANGE 过滤器。
 	filterKeys []string
 	filters    map[string]*pq
 }
@@ -264,6 +295,7 @@ func (p *qpProb) addFilter(grouping string, q *pq) {
 }
 
 // appendFilterRange ORs ranges with the same grouping.
+// appendFilterRange 将同一分组的范围做 OR 合并。
 func (p *qpProb) appendFilterRange(grouping string, q *pq) {
 	if p.filters == nil {
 		p.filterKeys = nil
@@ -280,6 +312,9 @@ func (p *qpProb) appendFilterRange(grouping string, q *pq) {
 // appendFilter combines boolean filters: filters of an exclusive field
 // (grouping = field name) are OR'd together, non-exclusive ones (empty
 // grouping) are AND'd (ProbQuery::append_filter).
+// appendFilter 组合布尔过滤器：独占字段的过滤器（grouping 为字段名）
+// 彼此做 OR 合并，非独占字段的过滤器（grouping 为空）彼此做 AND 合并
+// （ProbQuery::append_filter）。
 func (p *qpProb) appendFilter(grouping string, q *pq) {
 	if p.filters == nil {
 		p.filters = map[string]*pq{}
@@ -296,6 +331,8 @@ func (p *qpProb) appendFilter(grouping string, q *pq) {
 
 // mergeFilters ANDs the per-grouping filters (ProbQuery::merge_filters; the
 // std::map iterates groupings in sorted order).
+// mergeFilters 将各分组的过滤器做 AND 合并（ProbQuery::merge_filters；
+// std::map 按分组名的排序顺序迭代）。
 func (p *qpProb) mergeFilters() *pq {
 	keys := append([]string(nil), p.filterKeys...)
 	sort.Strings(keys)
@@ -313,7 +350,7 @@ type qpGroup struct {
 
 type qpTerms struct {
 	terms    []*qpTerm
-	window   uint32 // 0 = set from len(terms)
+	window   uint32 // 0 = set from len(terms)（中文：0 表示由 len(terms) 设定）
 	uniform  bool
 	prefixes []string
 }
@@ -322,19 +359,21 @@ type qpField struct {
 	prefixes []string
 	// fType: 0 non-boolean, 1 boolean (exclusive grouping = field name),
 	// 2 boolean inclusive (empty grouping: AND'd with other inclusive ones).
+	// fType：0 非布尔，1 布尔（独占分组为字段名），
+	// 2 布尔包含式（分组为空：与其他包含式过滤器做 AND）。
 	fType    int
 	grouping string
 	proc     FieldProcessor
 }
 
 type qpTerm struct {
-	q         *pq    // RANGE tokens: the value-range query
-	name      string // lower-cased term text, without prefix
+	q         *pq    // RANGE tokens: the value-range query（中文：RANGE 词元：值范围查询）
+	name      string // lower-cased term text, without prefix（中文：小写后的词项文本，不含前缀）
 	field     *qpField
 	unstemmed string
 	stem      StemmingStrategy
 	pos       uint32
-	width     uint32 // NEAR/ADJ window carried by operator tokens
+	width     uint32 // NEAR/ADJ window carried by operator tokens（中文：由操作符词元携带的 NEAR/ADJ 窗口）
 	editDist  uint32
 	hasEdit   bool
 }
@@ -349,8 +388,9 @@ type qpState struct {
 	corrOff   int
 	parser    *qpParser
 	// shouldStemUpper reports whether upper-case initial words are stemmed.
+	// shouldStemUpper 报告首字母大写的词是否进行词干处理。
 	shouldStemUpper bool
-	defaultOp       QueryOp // effective default op (FLAG_NO_POSITIONS applied)
+	defaultOp       QueryOp // effective default op (FLAG_NO_POSITIONS applied)（中文：生效的默认操作符，已应用 FLAG_NO_POSITIONS）
 	stopper         map[string]bool
 	stopStrategy    StopStrategy
 	ranges          []ValueRangeProcessor
@@ -366,6 +406,7 @@ func (st *qpState) parseFailed() {
 }
 
 // vetBoolArgs reports missing operands of boolean operators.
+// vetBoolArgs 报告布尔操作符缺少操作数。
 func (st *qpState) vetBoolArgs(a, b *pq, op string) bool {
 	if a == nil || b == nil {
 		st.err = "Syntax: <expression> " + op + " <expression>"
@@ -379,6 +420,9 @@ func (st *qpState) op() QueryOp { return st.defaultOp }
 // qValueRange builds Query(op, slot, lo[, hi]) with Xapian's normalisation:
 // an empty GE limit is MatchAll, an empty range begin is VALUE_LE, and an
 // inverted range (begin > end) is MatchNothing.
+// qValueRange 按 Xapian 的规范化规则构造 Query(op, slot, lo[, hi])：
+// GE 的上限为空表示 MatchAll，范围起点为空则变为 VALUE_LE，
+// 反向范围（begin > end）表示 MatchNothing。
 func qValueRange(op QueryOp, slot ValueSlot, lo, hi string) *pq {
 	switch op {
 	case OpValueGe:
@@ -400,11 +444,13 @@ func qValueRange(op QueryOp, slot ValueSlot, lo, hi string) *pq {
 }
 
 // isStopword is State::is_stopword (StopNone disables the stopper).
+// isStopword 是 State::is_stopword（StopNone 禁用停用词处理）。
 func (st *qpState) isStopword(name string) bool {
 	return st.stopStrategy != StopNone && st.stopper != nil && st.stopper[name]
 }
 
 // range is State::range: the first processor that accepts the bounds wins.
+// range 是 State::range：第一个接受边界的处理器胜出。
 func (st *qpState) rangeQuery(a, b string) (*pq, string, bool) {
 	for _, rp := range st.ranges {
 		op, slot, lo, hi, ok := rp.CheckRange(a, b)
@@ -442,6 +488,7 @@ func prefixNeedsColon(prefix string, name string) bool {
 }
 
 // makeTerm is Term::make_term.
+// makeTerm 是 Term::make_term。
 func (t *qpTerm) makeTerm(st *qpState, prefix string) string {
 	if st.stopStrategy == StopAll && st.isStopword(t.name) {
 		return ""
@@ -465,6 +512,7 @@ func (t *qpTerm) makeTerm(st *qpState, prefix string) string {
 }
 
 // query is Term::get_query().
+// query 是 Term::get_query()。
 func (t *qpTerm) query(st *qpState) *pq {
 	if t.field.proc != nil && len(t.field.prefixes) == 0 {
 		if q, err := t.field.proc.ProcessField(t.name); err != nil {
@@ -487,6 +535,7 @@ func (t *qpTerm) query(st *qpState) *pq {
 }
 
 // queryWithSynonyms is Term::get_query_with_synonyms().
+// queryWithSynonyms 是 Term::get_query_with_synonyms()。
 func (t *qpTerm) queryWithSynonyms(st *qpState) *pq {
 	q := t.query(st)
 	db := st.db()
@@ -512,6 +561,7 @@ func (t *qpTerm) queryWithSynonyms(st *qpState) *pq {
 }
 
 // queryWithAutoSynonyms is Term::get_query_with_auto_synonyms().
+// queryWithAutoSynonyms 是 Term::get_query_with_auto_synonyms()。
 func (t *qpTerm) queryWithAutoSynonyms(st *qpState) *pq {
 	if st.flags&(FlagAutoSynonyms|FlagAutoMultiwordSynonyms) != 0 {
 		return t.queryWithSynonyms(st)
@@ -520,6 +570,7 @@ func (t *qpTerm) queryWithAutoSynonyms(st *qpState) *pq {
 }
 
 // asFuzzyQuery is Term::as_fuzzy_query().
+// asFuzzyQuery 是 Term::as_fuzzy_query()。
 func (t *qpTerm) asFuzzyQuery(st *qpState) *pq {
 	var subs []*pq
 	for _, prefix := range t.field.prefixes {
@@ -531,6 +582,8 @@ func (t *qpTerm) asFuzzyQuery(st *qpState) *pq {
 
 // asWildcardQuery is Term::as_wildcarded_query().  The pattern keeps any
 // embedded wildcards; a pure-'*' pattern is MatchAll (Query::Query(OP_WILDCARD)).
+// asWildcardQuery 是 Term::as_wildcarded_query()。模式会保留其中嵌入的
+// 通配符；纯 '*' 模式表示 MatchAll（Query::Query(OP_WILDCARD)）。
 func (t *qpTerm) asWildcardQuery(st *qpState) *pq {
 	var subs []*pq
 	for _, prefix := range t.field.prefixes {
@@ -543,13 +596,19 @@ func (t *qpTerm) asWildcardQuery(st *qpState) *pq {
 // passes: FLAG_WILDCARD_SINGLE → PATTERN_SINGLE, FLAG_WILDCARD_MULTI →
 // PATTERN_MULTI; a partial term is "word*" (Term::as_partial_query passes
 // the default, PATTERN_MULTI only).
+// wildcardPatternFlags 返回解析器传入的 Query::WILDCARD_PATTERN_* 值：
+// FLAG_WILDCARD_SINGLE → PATTERN_SINGLE，FLAG_WILDCARD_MULTI →
+// PATTERN_MULTI；部分词项为 "word*"（Term::as_partial_query 传入
+// 默认值，仅 PATTERN_MULTI）。
 func wildcardPatternFlags(f QueryParserFlag, partial bool) uint32 {
 	var w uint32
 	if partial {
-		return 1 // matcher.WildPatternMulti
+		return 1 // matcher.WildPatternMulti（中文：对应 matcher.WildPatternMulti）
 	}
 	// FLAG_WILDCARD is currently equivalent to FLAG_WILDCARD_MULTI |
 	// FLAG_WILDCARD_SINGLE (Xapian::QueryParser flags).
+	// 目前 FLAG_WILDCARD 等价于 FLAG_WILDCARD_MULTI |
+	// FLAG_WILDCARD_SINGLE（Xapian::QueryParser 标志）。
 	if f&(FlagWildcard|FlagWildcardMulti) != 0 {
 		w |= 1
 	}
@@ -561,6 +620,7 @@ func wildcardPatternFlags(f QueryParserFlag, partial bool) uint32 {
 
 // mkWildcardLimit is mkWildcard with a most-frequent-terms expansion limit
 // and the active pattern flags.
+// mkWildcardLimit 是带最频繁词项展开上限以及当前生效模式标志的 mkWildcard。
 func mkWildcardLimit(prefix, pattern string, limit int, wildFlags uint32) *pq {
 	if pattern == "" {
 		return qMatchAll()
@@ -569,6 +629,9 @@ func mkWildcardLimit(prefix, pattern string, limit int, wildFlags uint32) *pq {
 		// Right truncation (FLAG_WILDCARD without the glob flags): the
 		// pattern is a prefix (libxapian's Query(OP_WILDCARD, "run") means
 		// "run*"; this package's wildcard nodes spell it with the star).
+		// 右侧截断（未启用 glob 标志时的 FLAG_WILDCARD）：
+		// 模式即前缀（libxapian 的 Query(OP_WILDCARD, "run") 表示
+		// "run*"；本包的通配符节点用星号显式写出）。
 		pattern += "*"
 	}
 	matchAll, qm := false, false
@@ -590,10 +653,13 @@ func mkWildcardLimit(prefix, pattern string, limit int, wildFlags uint32) *pq {
 
 // asPartialQuery is Term::as_partial_query(): the partial terms as a synonym,
 // OR'd with the full terms as a synonym.
+// asPartialQuery 是 Term::as_partial_query()：部分词项作为同义词，
+// 与完整词项的同义词做 OR。
 func (t *qpTerm) asPartialQuery(st *qpState) *pq {
 	var subqsPartial, subqsFull []*pq
 	for _, prefix := range t.field.prefixes {
 		// max_partial_expansion = 100, WILDCARD_LIMIT_MOST_FREQUENT.
+		// 部分展开上限 = 100（WILDCARD_LIMIT_MOST_FREQUENT：只保留最常见的 100 个词项）。
 		subqsPartial = append(subqsPartial, mkWildcardLimit(prefix, t.name, 100, wildcardPatternFlags(st.flags, true)))
 		subqsFull = append(subqsFull, qTermNode(t.makeTerm(st, prefix), t.pos))
 	}
@@ -604,6 +670,7 @@ func (t *qpTerm) asPartialQuery(st *qpState) *pq {
 }
 
 // asUnbrokenQuery is Term::as_unbroken_query(): unigrams and bigrams ANDed.
+// asUnbrokenQuery 是 Term::as_unbroken_query()：一元组与二元组做 AND。
 func (t *qpTerm) asUnbrokenQuery() *pq {
 	var prefixSubqs []*pq
 	for _, prefix := range t.field.prefixes {
@@ -618,6 +685,8 @@ func (t *qpTerm) asUnbrokenQuery() *pq {
 
 // ngramTokens yields the n-grams of an unbroken-script word exactly like
 // Xapian's NgramIterator: a, ab, b, bc, c, ...
+// ngramTokens 生成连续文字（unbroken-script）单词的 n-gram，与
+// Xapian 的 NgramIterator 完全一致：a、ab、b、bc、c、……
 func ngramTokens(word string) []string {
 	runes := []rune(word)
 	var out []string
@@ -631,6 +700,7 @@ func ngramTokens(word string) []string {
 }
 
 // addPositional is Terms::add_positional_term.
+// addPositional 是 Terms::add_positional_term。
 func (t *qpTerm) addPositional(ts *qpTerms) {
 	if len(ts.terms) == 0 {
 		ts.prefixes = t.field.prefixes
@@ -656,6 +726,7 @@ func sameStrings(a, b []string) bool {
 }
 
 // adjustWindow is Terms::adjust_window.
+// adjustWindow 是 Terms::adjust_window。
 func (ts *qpTerms) adjustWindow(w uint32) {
 	if w > ts.window {
 		ts.window = w
@@ -663,6 +734,7 @@ func (ts *qpTerms) adjustWindow(w uint32) {
 }
 
 // asPositionalUnbroken handles UNBROKEN_WORDS inside a phrase.
+// asPositionalUnbroken 处理短语中的 UNBROKEN_WORDS。
 func (t *qpTerm) asPositionalUnbroken(ts *qpTerms) {
 	for _, r := range t.name {
 		c := *t
@@ -679,6 +751,7 @@ func opwindowSubq(op QueryOp, subqs []*pq, w uint32) *pq {
 }
 
 // asOpwindow is Terms::as_opwindow_query.
+// asOpwindow 是 Terms::as_opwindow_query。
 func (ts *qpTerms) asOpwindow(st *qpState, op QueryOp, wDelta uint32) *pq {
 	if st.flags&FlagNoPositions != 0 {
 		op = OpAnd
@@ -732,6 +805,7 @@ func (ts *qpTerms) asAdjQuery(st *qpState) *pq {
 }
 
 // asSynonymPhraseQuery is Terms::as_synonym_phrase_query.
+// asSynonymPhraseQuery 是 Terms::as_synonym_phrase_query。
 func (ts *qpTerms) asSynonymPhraseQuery(st *qpState) *pq {
 	if !ts.uniform || len(ts.prefixes) == 0 || len(ts.terms) == 0 {
 		return &pq{}
@@ -762,12 +836,14 @@ func (ts *qpTerms) asSynonymPhraseQuery(st *qpState) *pq {
 }
 
 // asGroup is TermGroup::as_group.
+// asGroup 是 TermGroup::as_group。
 func (g *qpGroup) asGroup(st *qpState) *pq {
 	op := st.op()
 	positional := isPositionalOp(op)
 	var subqs []*pq
 	if st.flags&FlagAutoMultiwordSynonyms != 0 && st.db() != nil {
 		// Greedily match multi-word synonym keys.
+		// 贪婪地匹配多词同义词键。
 		db := st.db()
 		for i := 0; i < len(g.terms); {
 			longest, longestEnd := 0, 0
@@ -838,6 +914,9 @@ func (g *qpGroup) asGroup(st *qpState) *pq {
 		// The group consists only of stop words: roll back and keep them
 		// (Terms::as_group's reprocess), so "to be or not to be" still
 		// searches for something.
+		// 该组全由停用词组成：回滚并保留它们
+		// （Terms::as_group 的 reprocess），这样 "to be or not to be"
+		// 仍能搜索到一些内容。
 		for _, t := range g.terms {
 			if positional {
 				t.needPositions()
@@ -861,6 +940,7 @@ func qpTermNames(terms []*qpTerm) []string {
 }
 
 // ---------- Lexer ----------
+// ---------- 词法分析器 ----------
 
 type qpLexMode uint8
 
@@ -877,13 +957,15 @@ const (
 type qpLexer struct {
 	st      *qpState
 	runes   []rune
-	offsets []int // byte offset of rune i
+	offsets []int // byte offset of rune i（中文：第 i 个 rune 的字节偏移）
 	qs      string
 	n       int
 }
 
 // qpMinWildcardPrefixLen / qpMinPartialPrefixLen are libxapian's defaults
 // (min_wildcard_prefix_len = 0, min_partial_prefix_len = 2).
+// qpMinWildcardPrefixLen / qpMinPartialPrefixLen 是 libxapian 的默认值
+// （min_wildcard_prefix_len = 0，min_partial_prefix_len = 2）。
 const (
 	qpMinWildcardPrefixLen = 0
 	qpMinPartialPrefixLen  = 2
@@ -934,12 +1016,17 @@ func (lx *qpLexer) isExtWildcard(r rune) bool {
 // it, the rune count of the term, the index of the first wildcard (or
 // qpNoWildcard), the edit distance (ok=false when none), whether the term is
 // an unbroken-script run, and whether it was an acronym.
+// scanTerm 是 parse_term()：返回词项文本、词项之后的 rune 索引、
+// 词项的 rune 数量、第一个通配符的索引（或 qpNoWildcard）、
+// 编辑距离（没有时为 ok=false）、词项是否为连续文字的一段，
+// 以及它是否为缩写词。
 func (lx *qpLexer) scanTerm(it int) (term string, end int, charCount int, firstWildcard int, editDist uint32, hasEdit, needsWordBreak, wasAcronym bool) {
 	flags := lx.st.flags
 	tryWordBreak := flags&FlagCjkNgram != 0
 	n := lx.n
 	firstWildcard = qpNoWildcard
 	// Initials separated by '.' (e.g. P.T.O., U.N.C.L.E).
+	// 由 '.' 分隔的首字母缩写（例如 P.T.O.、U.N.C.L.E）。
 	if isASCIIUpper(lx.at(it)) {
 		p := it
 		var t []rune
@@ -1048,6 +1135,7 @@ func (lx *qpLexer) scanTerm(it int) (term string, end int, charCount int, firstW
 		it++
 	}
 	// Trailing '+' or '#' (up to three).
+	// 末尾的 '+' 或 '#'（最多三个）。
 	if it < n && qpIsSuffix(lx.at(it)) {
 		suff := append([]rune(nil), tb...)
 		p := it
@@ -1081,11 +1169,13 @@ func (lx *qpLexer) scanTerm(it int) (term string, end int, charCount int, firstW
 		}
 	}
 	// Right truncation.
+	// 右侧截断。
 	if firstWildcard == qpNoWildcard && flags&FlagWildcard != 0 && it < n && lx.at(it) == '*' {
 		it++
 		firstWildcard = charCount
 	}
 	// Fuzzy suffix.
+	// 模糊后缀。
 	if it < n && flags&FlagFuzzy != 0 && firstWildcard == qpNoWildcard && lx.at(it) == '~' {
 		p := it + 1
 		ch := lx.at(p)
@@ -1122,6 +1212,7 @@ func (lx *qpLexer) scanTerm(it int) (term string, end int, charCount int, firstW
 }
 
 // scanFuzzyFraction handles the "~0.x" / "~.x" fractional edit distance.
+// scanFuzzyFraction 处理 "~0.x" / "~.x" 的小数编辑距离。
 func (lx *qpLexer) scanFuzzyFraction(it, p int, term string, _ uint32) (string, int, int, int, uint32, bool, bool, bool) {
 	n := lx.n
 	fraction := 0.0
@@ -1140,6 +1231,7 @@ func (lx *qpLexer) scanFuzzyFraction(it, p int, term string, _ uint32) (string, 
 }
 
 // emit sends a token to the parser.
+// emit 向解析器发送一个词元。
 func (lx *qpLexer) emit(tok int, t *qpTerm) {
 	if lx.st.parser != nil {
 		lx.st.parser.parse(tok, t)
@@ -1150,6 +1242,10 @@ func (lx *qpLexer) emit(tok int, t *qpTerm) {
 // structure of the lemony main_lex_loop; the C++ gotos (just_had_operator,
 // phrased_term, leading_wildcard, done) are expressed with the carry/phrased/
 // leadingWild flags and a labelled loop.
+// run 对完整查询字符串进行词法分析并馈送给解析器。它遵循
+// lemony main_lex_loop 的结构；C++ 中的 goto（just_had_operator、
+// phrased_term、leading_wildcard、done）用 carry/phrased/
+// leadingWild 标志与带标签的循环表达。
 func (lx *qpLexer) run(parser *qpParser) {
 	st := lx.st
 	flags := st.flags
@@ -1157,11 +1253,11 @@ func (lx *qpLexer) run(parser *qpParser) {
 	mode := lxDefault
 	newprev := ' '
 	it := 0
-	carry := false // the previous iteration ended in "just_had_operator"
+	carry := false // the previous iteration ended in "just_had_operator"（中文：上一轮迭代以 "just_had_operator" 结束）
 	phrased := false
 	leadingWild := false
 	termStartIndex := 0
-	field := (*qpField)(nil) // survives "goto phrased_term": author:/path/name keeps the prefix
+	field := (*qpField)(nil) // survives "goto phrased_term": author:/path/name keeps the prefix（中文：跨越 "goto phrased_term" 保留：author:/path/name 保持该前缀）
 	lastWasOperator := false
 	lastWasOpNeedingTerm := false
 	justHad := func(needing bool) {
@@ -1194,6 +1290,7 @@ mainLoop:
 		if !phrased && !leadingWild && len(st.ranges) > 0 &&
 			(mode == lxDefault || mode == lxInGroup || mode == lxInGroup2) {
 			// Range scan (lemony: "start of range" lookahead for "lo..hi").
+			// 范围扫描（lemony：针对 "lo..hi" 的 "范围起点" 前瞻）。
 			p, ch := it, rune(0)
 			handled := false
 			for p < n {
@@ -1214,6 +1311,8 @@ mainLoop:
 						} else if strings.Contains(a[1:], ":") {
 							// Might be a boolean filter containing "..":
 							// leave it to the normal lexing.
+							// 可能是包含 ".." 的布尔过滤器：
+							// 留给常规词法分析处理。
 							break
 						} else {
 							st.err = "Unknown range operation"
@@ -1362,6 +1461,7 @@ mainLoop:
 			}
 		}
 		// leading_wildcard / phrased_term: a term starts at it.
+		// leading_wildcard / phrased_term：词项从 it 开始。
 		if leadingWild {
 			leadingWild = false
 		}
@@ -1388,6 +1488,9 @@ mainLoop:
 							// Boolean filter field (Xapian: BOOLEAN_FILTER):
 							// the value is read up to whitespace/')' or as a
 							// quoted string and passed through unchanged.
+							// 布尔过滤器字段（Xapian：BOOLEAN_FILTER）：
+							// 值一直读取到空白/')'，或读取为带引号字符串，
+							// 然后原样传递。
 							if mode == lxInGroup || mode == lxInGroup2 {
 								mode = lxDefault
 							}
@@ -1411,6 +1514,7 @@ mainLoop:
 								}
 							}
 							// Boolean filter terms carry no position (libxapian).
+							// 布尔过滤器词项不携带位置（libxapian）。
 							tok := &qpTerm{name: name.String(), field: f, unstemmed: fieldName + ":" + name.String()}
 							if f.proc != nil {
 								if q, err := f.proc.ProcessField(tok.name); err != nil {
@@ -1471,6 +1575,7 @@ mainLoop:
 		term, newIt, charCount, firstWildcard, editDist, hasEdit, needsWordBreak, wasAcronym := lx.scanTerm(it)
 		it = newIt
 		// Boolean operators.
+		// 布尔操作符。
 		if firstWildcard == qpNoWildcard && !hasEdit && (mode == lxDefault || mode == lxInGroup || mode == lxInGroup2) &&
 			flags&FlagBoolean != 0 && !wasAcronym && field == nil && len(term) >= 2 && len(term) <= 4 &&
 			((term[0] >= 'a' && term[0] <= 'z') || (term[0] >= 'A' && term[0] <= 'Z')) {
@@ -1595,6 +1700,7 @@ mainLoop:
 			}
 		}
 		// Spelling correction of plain terms in the default field.
+		// 默认字段中普通词项的拼写纠正。
 		if flags&FlagSpellingCorrection != 0 && !wasAcronym {
 			for _, prefix := range field.prefixes {
 				if prefix != "" {
@@ -1681,6 +1787,7 @@ mainLoop:
 	}
 	if st.err == "" {
 		// Implicitly close any unclosed quotes and brackets.
+		// 隐式关闭所有未闭合的引号与括号。
 		if mode == lxInQuotes || mode == lxInPrefixedQuotes {
 			lx.emit(tkQUOTE, nil)
 		}
@@ -1695,6 +1802,9 @@ mainLoop:
 // qpDecodeUTF8 splits s into code points the way Xapian's Utf8Iterator does:
 // an invalid byte is yielded as its own byte value (so U+00A0 written as a
 // raw byte is still whitespace), and offsets[i] is the byte offset of rune i.
+// qpDecodeUTF8 按 Xapian 的 Utf8Iterator 的方式将 s 拆分为码点：
+// 非法字节作为其自身的字节值产出（因此写成原始字节的 U+00A0
+// 仍被视为空白），offsets[i] 是第 i 个 rune 的字节偏移。
 func qpDecodeUTF8(s string) ([]rune, []int) {
 	runes := make([]rune, 0, len(s))
 	offsets := make([]int, 1, len(s)+1)
@@ -1709,11 +1819,13 @@ func qpDecodeUTF8(s string) ([]rune, []int) {
 		i += size
 	}
 	// The last offset must be len(s) even for a trailing invalid byte.
+	// 即使末尾是非法字节，最后一个偏移也必须是 len(s)。
 	offsets[len(offsets)-1] = len(s)
 	return runes, offsets
 }
 
 // shouldStem applies the State::should_stem_mask to the first code point.
+// shouldStem 将 State::should_stem_mask 应用于第一个码点。
 func (st *qpState) shouldStem(term string) bool {
 	if term == "" {
 		return false
@@ -1731,6 +1843,9 @@ func (st *qpState) shouldStem(term string) bool {
 // parse converts a Xapian query string into the root AST node of the query,
 // mirroring QueryParser::parse_query (including the retry without boolean
 // syntax after a "parse error").
+// parse 将 Xapian 查询字符串转换为查询的根 AST 节点，
+// 对应 QueryParser::parse_query（包括在出现 "parse error" 后
+// 禁用布尔语法重试）。
 func (qp *QueryParser) parse(queryString string, flags QueryParserFlag) (*queryNode, error) {
 	if qp == nil || qp.closed {
 		return nil, ErrClosed
@@ -1745,6 +1860,8 @@ func (qp *QueryParser) parse(queryString string, flags QueryParserFlag) (*queryN
 	if err != nil && IsTypeError(err, "QueryParserError") && qp.lastParseErr == "parse error" {
 		// libxapian: retry with only the n-gram/word-break/no-positions/
 		// proper-noun flags, which turns operators into plain words.
+		// libxapian：仅保留 n-gram/断词/无位置/专有名词标志重试，
+		// 这会把操作符变为普通单词。
 		flags &= FlagCjkNgram | FlagWordBreaks | FlagNoPositions | FlagNoProperNounHeuristic
 		node, err = qp.parseOnce(queryString, flags)
 	}
@@ -1756,6 +1873,9 @@ func (qp *QueryParser) parseOnce(queryString string, flags QueryParserFlag) (*qu
 		// Stem("chinese") is a character normaliser: apply it to the whole
 		// query string (so n-grams are formed from normalised text) and
 		// disable "Z" term generation below.
+		// Stem("chinese") 是字符归一化器：将其应用于整个查询字符串
+		// （这样 n-gram 由归一化后的文本构成），并禁用下面
+		// 的 "Z" 词项生成。
 		queryString = normalizeChinese(queryString)
 	}
 	defOp := qp.defaultOp

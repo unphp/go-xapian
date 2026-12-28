@@ -7,19 +7,25 @@
 // by the postlists as they run).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：matcher/estimateop.h、matcher/estimateop.cc
+// （struct Estimates、class EstimateOp：匹配的下界、估计值和上界如何根据查询树
+// 计算得出，并由倒排表在运行时回报）。
 
 package matcher
 
 // Estimates are the bounds of one operator's result (struct Estimates).
+// Estimates 是一个运算符结果的边界（struct Estimates）。
 type Estimates struct {
 	Min, Est, Max uint32
 	First, Last   uint32
 }
 
 // EstimateOpType is EstimateOp::op_type.
+// EstimateOpType 即 EstimateOp::op_type。
 type EstimateOpType int
 
 // EstimateOp::op_type values.
+// EstimateOp::op_type 的取值。
 const (
 	EstKnown EstimateOpType = iota
 	EstDecider
@@ -34,6 +40,7 @@ const (
 )
 
 // EstimateOp is class EstimateOp: one node of the estimate tree.
+// EstimateOp 即 class EstimateOp：估计树中的一个节点。
 type EstimateOp struct {
 	typ          EstimateOpType
 	estimates    Estimates
@@ -41,41 +48,51 @@ type EstimateOp struct {
 }
 
 // NewEstimateOpRange is EstimateOp(tf, first, last).
+// NewEstimateOpRange 即 EstimateOp(tf, first, last)。
 func NewEstimateOpRange(tf, first, last uint32) *EstimateOp {
 	return &EstimateOp{typ: EstKnown, estimates: Estimates{tf, tf, tf, first, last}}
 }
 
 // NewEstimateOpPostingSource is EstimateOp() (type POSTING_SOURCE).
+// NewEstimateOpPostingSource 即 EstimateOp()（类型 POSTING_SOURCE）。
 func NewEstimateOpPostingSource() *EstimateOp {
 	return &EstimateOp{typ: EstPostingSource, estimates: Estimates{First: 1, Last: ^uint32(0)}}
 }
 
 // NewEstimateOp is EstimateOp(tf) / EstimateOp(Estimates).
+// NewEstimateOp 即 EstimateOp(tf) / EstimateOp(Estimates)。
 func NewEstimateOp(est Estimates) *EstimateOp {
 	return &EstimateOp{typ: EstKnown, estimates: est}
 }
 
 // NewEstimateOpN is EstimateOp(type, first, last, sub_estimates).
+// NewEstimateOpN 即 EstimateOp(type, first, last, sub_estimates)。
 func NewEstimateOpN(typ EstimateOpType, first, last uint32, subs []*EstimateOp) *EstimateOp {
 	return &EstimateOp{typ: typ, subEstimates: subs, estimates: Estimates{First: first, Last: last}}
 }
 
 // NewEstimateOp2 is EstimateOp(type, first, last, est1, est2).
+// NewEstimateOp2 即 EstimateOp(type, first, last, est1, est2)。
 func NewEstimateOp2(typ EstimateOpType, first, last uint32, est1, est2 *EstimateOp) *EstimateOp {
 	return NewEstimateOpN(typ, first, last, []*EstimateOp{est1, est2})
 }
 
 // NewEstimateOp1 is EstimateOp(type, sub_estimate): a selection operator.
+// NewEstimateOp1 即 EstimateOp(type, sub_estimate)：一个选择运算符。
 func NewEstimateOp1(typ EstimateOpType, sub *EstimateOp) *EstimateOp {
 	// EstimateOp(op_type, EstimateOp*): estimates(0, 0, 0) with the default
 	// first/last docids.
+	// EstimateOp(op_type, EstimateOp*)：estimates 为 (0, 0, 0)，并使用默认的
+	// first/last docid。
 	return &EstimateOp{typ: typ, subEstimates: []*EstimateOp{sub}, estimates: Estimates{First: 1, Last: ^uint32(0)}}
 }
 
 // ReportFirst is EstimateOp::report_first.
+// ReportFirst 即 EstimateOp::report_first。
 func (e *EstimateOp) ReportFirst(first uint32) { e.estimates.First = first }
 
 // ReportRatio is EstimateOp::report_ratio for a selection operator.
+// ReportRatio 即 EstimateOp::report_ratio，用于选择运算符。
 func (e *EstimateOp) ReportRatio(accepted, rejected uint32) {
 	e.estimates.Min = accepted
 	e.estimates.Max = rejected
@@ -83,6 +100,8 @@ func (e *EstimateOp) ReportRatio(accepted, rejected uint32) {
 
 // ReportRangeRatio is EstimateOp::report_range_ratio for a value range
 // over a slot whose statistics are known.
+// ReportRangeRatio 即 EstimateOp::report_range_ratio，用于统计信息已知的
+// 值槽上的值范围。
 func (e *EstimateOp) ReportRangeRatio(accepted, rejected uint32) {
 	if e.estimates.Min == e.estimates.Max {
 		return
@@ -95,6 +114,7 @@ func (e *EstimateOp) ReportRangeRatio(accepted, rejected uint32) {
 }
 
 // ReportTermfreqs is EstimateOp::report_termfreqs for a PostingSource.
+// ReportTermfreqs 即 EstimateOp::report_termfreqs，用于 PostingSource。
 func (e *EstimateOp) ReportTermfreqs(min, est, max uint32) {
 	e.estimates.Min = min
 	e.estimates.Est = est
@@ -104,6 +124,7 @@ func (e *EstimateOp) ReportTermfreqs(min, est, max uint32) {
 }
 
 // subOverflows computes a - b, reporting an underflow.
+// subOverflows 计算 a - b，并报告是否下溢。
 func subOverflows(a, b uint32, out *uint32) bool {
 	if b > a {
 		return true
@@ -113,6 +134,7 @@ func subOverflows(a, b uint32, out *uint32) bool {
 }
 
 // addOverflows computes a + b, reporting an overflow (out is left alone).
+// addOverflows 计算 a + b，并报告是否上溢（发生上溢时 out 保持不变）。
 func addOverflows(a, b uint32, out *uint32) bool {
 	s := uint64(a) + uint64(b)
 	if s > uint64(^uint32(0)) {
@@ -133,6 +155,7 @@ func clampU32(v, lo, hi uint32) uint32 {
 }
 
 // Resolve is EstimateOp::resolve.
+// Resolve 即 EstimateOp::resolve。
 func (e *EstimateOp) Resolve(dbSize, dbFirst, dbLast uint32) Estimates {
 	if dbFirst > e.estimates.First {
 		e.estimates.First = dbFirst
@@ -177,6 +200,7 @@ func (e *EstimateOp) Resolve(dbSize, dbFirst, dbLast uint32) Estimates {
 		result = e.subEstimates[0].Resolve(dbSize, dbFirst, dbLast)
 		r := e.subEstimates[1].Resolve(dbSize, dbFirst, dbLast)
 		// overlap = min(result.last, r.last) - max(result.first, r.first) + 1
+		// 即 overlap = min(result.last, r.last) - max(result.first, r.first) + 1。
 		overlapLast := result.Last
 		if r.Last < overlapLast {
 			overlapLast = r.Last
@@ -319,6 +343,7 @@ func b2i(b bool) int {
 }
 
 // PostListAndEstimate is Xapian::Internal::PostListAndEstimate.
+// PostListAndEstimate 即 Xapian::Internal::PostListAndEstimate。
 type PostListAndEstimate struct {
 	Pl  PostList
 	Est *EstimateOp

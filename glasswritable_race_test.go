@@ -10,6 +10,9 @@ import (
 // committed writable glass database at once, so they all race to fill the
 // handle's caches (postlist cache, term list, doc cache, doc lengths) while
 // only holding the read lock.  Run with -race.
+// TestGlassWritableConcurrentFirstReads：多个 goroutine 同时查询一个刚
+// 提交的可写 glass 数据库，因此它们都只持有读锁争相填充句柄的缓存
+// （倒排表缓存、词表、文档缓存、文档长度）。使用 -race 运行。
 func TestGlassWritableConcurrentFirstReads(t *testing.T) {
 	db, err := OpenWritableGlass(filepath.Join(t.TempDir(), "race.glass"))
 	if err != nil {
@@ -25,6 +28,7 @@ func TestGlassWritableConcurrentFirstReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Invalidate nothing: this is the first use of the caches.
+	// 不做任何失效：这是这些缓存的第一次使用。
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
@@ -54,6 +58,8 @@ func TestGlassWritableConcurrentFirstReads(t *testing.T) {
 
 // TestGlassWritableReadsDuringWrites reads spelling/synonym/position data on
 // one goroutine while another commits documents (run with -race).
+// TestGlassWritableReadsDuringWrites 在一个 goroutine 读取拼写/同义词/
+// 位置数据的同时，让另一个 goroutine 提交文档（使用 -race 运行）。
 func TestGlassWritableReadsDuringWrites(t *testing.T) {
 	db, err := OpenWritableGlass(filepath.Join(t.TempDir(), "rw.glass"))
 	if err != nil {

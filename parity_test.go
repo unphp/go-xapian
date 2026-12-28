@@ -98,6 +98,7 @@ func TestRankingAndWildcardWeightParity(t *testing.T) {
 	}
 
 	// Weight/order values captured from libxapian 2.2.1 for this corpus.
+	// 从 libxapian 2.2.1 为此语料库捕获的权重/顺序值。
 	checkMSet(t, run("xapian", FlagDefault), []wantHit{
 		{2, 0.413412850673439},
 		{6, 0.391936858430663},
@@ -107,6 +108,7 @@ func TestRankingAndWildcardWeightParity(t *testing.T) {
 	})
 	// Equal weights must be ordered by docid ascending (Xapian's default
 	// ascending order), including the doc1/doc4 tie above.
+	// 相同权重必须按 docid 升序排列（Xapian 的默认升序），包括上面的 doc1/doc4 并列。
 	ms := run("xapian", FlagDefault)
 	if r1, _ := ms.Item(2); r1.DocID != 1 {
 		t.Fatalf("tie order: result 2 docid = %d, want 1", r1.DocID)
@@ -116,6 +118,8 @@ func TestRankingAndWildcardWeightParity(t *testing.T) {
 	}
 	// Wildcard expansion is weighted like OP_SYNONYM (combined statistics),
 	// matching libxapian's WILDCARD SYNONYM weighting.
+	// 通配符展开按 OP_SYNONYM（合并统计）加权，与 libxapian 的 WILDCARD SYNONYM
+	// 加权一致。
 	checkMSet(t, run("wild*", FlagDefault|FlagWildcard), []wantHit{
 		{8, 0.903071862534972},
 		{7, 0.750605184444652},
@@ -223,6 +227,8 @@ func TestProperNounStemmingParity(t *testing.T) {
 	}
 	// Lowercase words are stemmed; uppercase-initial words are not unless
 	// FlagNoProperNounHeuristic is set (Xapian's English stemmer heuristic).
+	// 小写词会被词干化；首字母大写的词不会，除非设置了 FlagNoProperNounHeuristic
+	// （Xapian 的英语词干器启发式规则）。
 	checkMSet(t, search("running", FlagDefault), []wantHit{
 		{3, 0.499634742189848},
 		{4, 0.499634742189848},

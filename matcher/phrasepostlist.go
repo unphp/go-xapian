@@ -6,6 +6,9 @@
 // (ExactPhrasePostList) and matcher/nearpostlist.{h,cc} (NearPostList).
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：matcher/phrasepostlist.{h,cc}（PhrasePostList：
+// 带 slop 的 OP_PHRASE / OP_NEAR）、matcher/exactphrasepostlist.{h,cc}
+// （ExactPhrasePostList）以及 matcher/nearpostlist.{h,cc}（NearPostList）。
 
 package matcher
 
@@ -15,10 +18,14 @@ import (
 
 // termfreqOf lets a SelectPostList override its child's term frequency
 // (PhrasePostList sets termfreq = pl->get_termfreq() / 3, etc.).
+// termfreqOf 让 SelectPostList 覆盖其子项的词频
+// （PhrasePostList 将 termfreq 设为 pl->get_termfreq() / 3 等）。
 func (s *SelectPostList) setTermfreq(tf uint32) { s.Termfreq = tf }
 
 // GetTermfreq is PostList::get_termfreq: the override when set, else the
 // child's.
+// GetTermfreq 即 PostList::get_termfreq：若设置了覆盖值则返回覆盖值，
+// 否则返回子项的值。
 func (s *SelectPostList) GetTermfreq() uint32 {
 	if s.Termfreq != 0 {
 		return s.Termfreq
@@ -28,6 +35,7 @@ func (s *SelectPostList) GetTermfreq() uint32 {
 
 // minWDF returns the smallest wdf among the terms (the get_wdf of all three
 // positional lists).
+// minWDF 返回各词项中最小的 wdf（所有三个位置列表的 get_wdf）。
 func minWDF(terms []PostList) uint32 {
 	wdf := terms[0].GetWDF()
 	for _, t := range terms[1:] {
@@ -40,6 +48,8 @@ func minWDF(terms []PostList) uint32 {
 
 // PhrasePostList is class PhrasePostList: the terms within window positions
 // of each other, in order.
+// PhrasePostList 即 class PhrasePostList：各词项按顺序位于彼此的
+// window 个位置范围内。
 type PhrasePostList struct {
 	*SelectPostList
 	window   uint32
@@ -49,6 +59,7 @@ type PhrasePostList struct {
 
 // NewPhrasePostList is PhrasePostList(source, estimate_op, window, terms,
 // pltree).
+// NewPhrasePostList 对应 PhrasePostList(source, estimate_op, window, terms, pltree)。
 func NewPhrasePostList(source PostList, estimateOp *EstimateOp, window uint32, terms []PostList, pltree PLTree) *PhrasePostList {
 	p := &PhrasePostList{window: window, terms: append([]PostList{}, terms...), poslists: make([]PositionList, len(terms))}
 	p.SelectPostList = NewSelectPostList(source, estimateOp, pltree, p.testDoc)
@@ -57,6 +68,7 @@ func NewPhrasePostList(source PostList, estimateOp *EstimateOp, window uint32, t
 }
 
 // startPositionList is PhrasePostList::start_position_list.
+// startPositionList 即 PhrasePostList::start_position_list。
 func (p *PhrasePostList) startPositionList(i int) error {
 	var err error
 	p.poslists[i], err = p.terms[i].ReadPositionList()
@@ -64,6 +76,7 @@ func (p *PhrasePostList) startPositionList(i int) error {
 }
 
 // testDoc is PhrasePostList::test_doc.
+// testDoc 即 PhrasePostList::test_doc。
 func (p *PhrasePostList) testDoc() bool {
 	if err := p.startPositionList(0); err != nil {
 		return false
@@ -98,6 +111,7 @@ func (p *PhrasePostList) testDoc() bool {
 			pos = p.poslists[i].GetPosition()
 			if uint64(pos)+uint64(len(p.terms)-i) > uint64(^uint32(0)) {
 				// add_overflows(pos, terms.size() - i, b)
+				// 判断加法是否溢出：add_overflows(pos, terms.size() - i, b)。
 				break
 			}
 			b = pos + uint32(len(p.terms)-i)
@@ -113,14 +127,17 @@ func (p *PhrasePostList) testDoc() bool {
 }
 
 // GetWDF is PhrasePostList::get_wdf.
+// GetWDF 即 PhrasePostList::get_wdf。
 func (p *PhrasePostList) GetWDF() uint32 { return minWDF(p.terms) }
 
 // Description is PhrasePostList::get_description.
+// Description 即 PhrasePostList::get_description。
 func (p *PhrasePostList) Description() string {
 	return "(Phrase " + uitoa(p.window) + " " + p.Pl.Description() + ")"
 }
 
 // ExactPhrasePostList is class ExactPhrasePostList: adjacent terms in order.
+// ExactPhrasePostList 即 class ExactPhrasePostList：按顺序相邻的词项。
 type ExactPhrasePostList struct {
 	*SelectPostList
 	terms    []PostList
@@ -130,6 +147,7 @@ type ExactPhrasePostList struct {
 
 // NewExactPhrasePostList is ExactPhrasePostList(source, estimate_op, terms,
 // pltree).
+// NewExactPhrasePostList 对应 ExactPhrasePostList(source, estimate_op, terms, pltree)。
 func NewExactPhrasePostList(source PostList, estimateOp *EstimateOp, terms []PostList, pltree PLTree) *ExactPhrasePostList {
 	e := &ExactPhrasePostList{terms: append([]PostList{}, terms...), poslists: make([]PositionList, len(terms)), order: make([]int, len(terms))}
 	for i := range e.order {
@@ -141,6 +159,7 @@ func NewExactPhrasePostList(source PostList, estimateOp *EstimateOp, terms []Pos
 }
 
 // startPositionList is ExactPhrasePostList::start_position_list.
+// startPositionList 即 ExactPhrasePostList::start_position_list。
 func (e *ExactPhrasePostList) startPositionList(i int) error {
 	var err error
 	e.poslists[i], err = e.terms[e.order[i]].ReadPositionList()
@@ -148,6 +167,7 @@ func (e *ExactPhrasePostList) startPositionList(i int) error {
 }
 
 // testDoc is ExactPhrasePostList::test_doc.
+// testDoc 即 ExactPhrasePostList::test_doc。
 func (e *ExactPhrasePostList) testDoc() bool {
 	n := len(e.terms)
 	sort.SliceStable(e.order, func(a, b int) bool {
@@ -210,9 +230,11 @@ func (e *ExactPhrasePostList) testDoc() bool {
 }
 
 // GetWDF is ExactPhrasePostList::get_wdf.
+// GetWDF 即 ExactPhrasePostList::get_wdf。
 func (e *ExactPhrasePostList) GetWDF() uint32 { return minWDF(e.terms) }
 
 // Description is ExactPhrasePostList::get_description.
+// Description 即 ExactPhrasePostList::get_description。
 func (e *ExactPhrasePostList) Description() string {
 	return "(ExactPhrase " + e.Pl.Description() + ")"
 }
@@ -221,6 +243,10 @@ func (e *ExactPhrasePostList) Description() string {
 // (operator()(a, b) = a->get_position() > b->get_position()): a binary heap
 // whose front is the position list with the smallest current position.
 // less(a, b) reports "a is ordered before b" (the heap's front candidate).
+// posHeap 是把 NearPostList 的 poslists 数组用作以 Cmp
+// （operator()(a, b) = a->get_position() > b->get_position()）比较的堆：
+// 一个二叉堆，其堆顶是当前位置最小的位置列表。less(a, b) 表示“a 排在 b
+// 之前”（即堆顶候选者）。
 type posHeap struct {
 	items []PositionList
 	n     int
@@ -229,10 +255,12 @@ type posHeap struct {
 func (h *posHeap) less(a, b PositionList) bool { return a.GetPosition() < b.GetPosition() }
 
 // push is Heap::push(poslists, end, Cmp()).
+// push 即 Heap::push(poslists, end, Cmp())。
 func (h *posHeap) push(x PositionList) {
 	h.items = append(h.items[:h.n], x)
 	h.n++
 	// sift up
+	// 上浮。
 	i := h.n - 1
 	for i > 0 {
 		parent := (i - 1) / 2
@@ -245,8 +273,10 @@ func (h *posHeap) push(x PositionList) {
 }
 
 // pop is Heap::pop(poslists, end, Cmp()): remove the top.
+// pop 即 Heap::pop(poslists, end, Cmp())：移除堆顶。
 func (h *posHeap) pop() {
 	// std::pop_heap with cmp > : the top is the minimum; move it to the end.
+	// 比较器为 > 的 std::pop_heap：堆顶是最小值；将其移到末尾。
 	h.n--
 	if h.n == 0 {
 		return
@@ -256,9 +286,11 @@ func (h *posHeap) pop() {
 }
 
 // replace is Heap::replace(poslists, end, Cmp()).
+// replace 即 Heap::replace(poslists, end, Cmp())。
 func (h *posHeap) replace() { h.siftDown(0) }
 
 // make is Heap::make(poslists, end, Cmp()).
+// make 即 Heap::make(poslists, end, Cmp())。
 func (h *posHeap) make() {
 	for i := h.n/2 - 1; i >= 0; i-- {
 		h.siftDown(i)
@@ -285,6 +317,8 @@ func (h *posHeap) siftDown(i int) {
 
 // NearPostList is class NearPostList: the terms within window positions of
 // each other, in any order.
+// NearPostList 即 class NearPostList：各词项以任意顺序位于彼此的
+// window 个位置范围内。
 type NearPostList struct {
 	*SelectPostList
 	window uint32
@@ -294,6 +328,7 @@ type NearPostList struct {
 
 // NewNearPostList is NearPostList(source, estimate_op, window, terms,
 // pltree).
+// NewNearPostList 对应 NearPostList(source, estimate_op, window, terms, pltree)。
 func NewNearPostList(source PostList, estimateOp *EstimateOp, window uint32, terms []PostList, pltree PLTree) *NearPostList {
 	n := &NearPostList{window: window, terms: append([]PostList{}, terms...), heap: posHeap{items: make([]PositionList, len(terms))}}
 	n.SelectPostList = NewSelectPostList(source, estimateOp, pltree, n.testDoc)
@@ -302,6 +337,7 @@ func NewNearPostList(source PostList, estimateOp *EstimateOp, window uint32, ter
 }
 
 // testDoc is NearPostList::test_doc.
+// testDoc 即 NearPostList::test_doc。
 func (n *NearPostList) testDoc() bool {
 	terms := n.terms
 	sort.SliceStable(terms, func(a, b int) bool { return terms[a].GetWDF() < terms[b].GetWDF() })
@@ -385,9 +421,11 @@ func (n *NearPostList) testDoc() bool {
 }
 
 // GetWDF is NearPostList::get_wdf.
+// GetWDF 即 NearPostList::get_wdf。
 func (n *NearPostList) GetWDF() uint32 { return minWDF(n.terms) }
 
 // Description is NearPostList::get_description.
+// Description 即 NearPostList::get_description。
 func (n *NearPostList) Description() string {
 	return "(Near " + uitoa(n.window) + " " + n.Pl.Description() + ")"
 }

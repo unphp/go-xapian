@@ -64,6 +64,8 @@ func TestMultiDatabaseShards(t *testing.T) {
 	}
 	// Docids are interleaved as in libxapian (backends/multi.h): global
 	// docid d belongs to shard (d - 1) % n at local docid (d - 1) / n + 1.
+	// docid 的编排与 libxapian（backends/multi.h）相同：全局 docid d
+	// 属于分片 (d - 1) % n，局部 docid 为 (d - 1) / n + 1。
 	want := map[uint]string{1: "s1-1", 3: "s1-2", 2: "s2-1", 4: "s2-2"}
 	for id, data := range want {
 		doc, err := multi.GetDocument(id)
@@ -76,6 +78,7 @@ func TestMultiDatabaseShards(t *testing.T) {
 		}
 	}
 	// Search spans both shards.
+	// 搜索跨越两个分片。
 	qp, _ := NewQueryParser()
 	defer qp.Close()
 	qp.SetDatabase(multi)
@@ -105,6 +108,7 @@ func TestMultiDatabaseShards(t *testing.T) {
 		t.Fatalf("cross-shard docids = %v, want [1 2 3] (s1-1, s2-1, s1-2)", ids)
 	}
 	// Read-only enforcement on the composite.
+	// 组合数据库上的只读强制。
 	if err := multi.AddSynonym("a", "b"); err != ErrReadOnly {
 		t.Fatalf("AddSynonym on composite = %v, want ErrReadOnly", err)
 	}
@@ -119,6 +123,7 @@ func TestMultiDatabaseShards(t *testing.T) {
 		t.Fatal("composite reported writable")
 	}
 	// Closing the composite must not close the borrowed shards.
+	// 关闭组合数据库不得关闭借用的分片。
 	multi.Close()
 	if _, err := db1.DocCount(); err != nil {
 		t.Fatalf("shard closed by composite: %v", err)
@@ -179,6 +184,7 @@ func TestMultiDatabaseExtrasAndWritableRestriction(t *testing.T) {
 	}
 
 	// AddDatabase on a writable DB is rejected.
+	// 在可写数据库上调用 AddDatabase 会被拒绝。
 	wdb, err := OpenWritable(filepath.Join(base, "w"))
 	if err != nil {
 		t.Fatal(err)

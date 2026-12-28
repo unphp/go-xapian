@@ -17,6 +17,7 @@ func collectPositions(t *testing.T, pl PositionList) []uint32 {
 // TestPositionListAgainstDecodePositions walks every entry of the position
 // table and checks the iterated positions (and every skip_to target) against
 // the whole-list decoder.
+// TestPositionListAgainstDecodePositions 遍历位置表的每个条目，并将迭代得到的各位置（以及每个 skip_to 目标）与整表解码器的结果进行核对。
 func TestPositionListAgainstDecodePositions(t *testing.T) {
 	_, v, dir := buildPostlistTestDB(t)
 	pt, err := OpenTable(dir, Position, v.Roots[Position], v.Revision)
@@ -37,7 +38,7 @@ func TestPositionListAgainstDecodePositions(t *testing.T) {
 			break
 		}
 		if len(cur.Key()) == 0 {
-			continue // the null-key entry at the start of the root
+			continue // the null-key entry at the start of the root（中文：根节点开头的空键条目）
 		}
 		r := NewReader(cur.Key())
 		term := r.StringPreservingSort()
@@ -67,6 +68,7 @@ func TestPositionListAgainstDecodePositions(t *testing.T) {
 			t.Fatalf("(%d, %q): approx size %d back %d, want %d %d", did, term, pl.GetApproxSize(), pl.Back(), len(want), want[len(want)-1])
 		}
 		// skip_to every position, its successor and a few beyond
+		// 对每个位置及其后继以及更靠后的若干目标执行 skip_to
 		for _, p := range append(append([]uint32{}, want...), want[len(want)-1]+1, want[len(want)-1]+7) {
 			pl, err := OpenPositionList(pt, did, term)
 			if err != nil {
@@ -85,6 +87,7 @@ func TestPositionListAgainstDecodePositions(t *testing.T) {
 				t.Fatalf("(%d, %q): skip_to(%d) = %v,%d want %v,%d", did, term, p, found, pl.GetPosition(), wantFound, wantPos)
 			}
 			// the remainder after skip_to must be the tail of the list
+			// skip_to 之后剩余的部分必须是列表的尾部
 			var rest []uint32
 			if found {
 				rest = append(rest, pl.GetPosition())
@@ -101,6 +104,7 @@ func TestPositionListAgainstDecodePositions(t *testing.T) {
 			}
 		}
 		// the reusable list reads the same data
+		// 可复用的列表读出相同的数据
 		re := NewRePositionList(pt)
 		if err := re.ReadData(did, term); err != nil {
 			t.Fatal(err)
@@ -120,6 +124,7 @@ func TestPositionListAgainstDecodePositions(t *testing.T) {
 
 // TestPositionListRandomLists round-trips random sorted position lists of
 // many shapes through the encoder and both decoders.
+// TestPositionListRandomLists 将许多形态的随机有序位置列表经编码器和两个解码器做往返验证。
 func TestPositionListRandomLists(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	for round := 0; round < 2000; round++ {

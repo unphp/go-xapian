@@ -7,6 +7,7 @@ import (
 
 // TestPostingCursorMatchesReadPostingList compares the lazy cursor (Next and
 // SkipTo) with ReadPostingList on every term of a database with many chunks.
+// TestPostingCursorMatchesReadPostingList 在一个含许多块的数据库中对每个词项比较惰性游标（Next 和 SkipTo）与 ReadPostingList。
 func TestPostingCursorMatchesReadPostingList(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cursor.glass")
 	db, err := OpenWritable(dir, Options{Create: true, BlockSize: 2048})
@@ -73,6 +74,7 @@ func TestPostingCursorMatchesReadPostingList(t *testing.T) {
 			}
 		}
 		// SkipTo: every entry's docid, docid+1, 1 and the end.
+		// SkipTo：每个条目的 docid、docid+1，以及 1 和末尾。
 		for i, want := range pl.Entries {
 			for _, target := range []uint32{want.DocID, want.DocID + 1} {
 				pc, err := OpenPostingCursor(tb, term)
@@ -97,6 +99,7 @@ func TestPostingCursorMatchesReadPostingList(t *testing.T) {
 					t.Fatalf("%q: SkipTo(%d) = %+v %v, want %+v", term, target, e, ok, pl.Entries[j])
 				}
 				// Skipping backwards then forwards from mid-list.
+				// 从列表中间先向后跳过再向前跳过。
 				if _, ok, err := pc.SkipTo(want.DocID); err != nil || !ok {
 					t.Fatalf("%q: SkipTo back to %d: %v", term, want.DocID, err)
 				}

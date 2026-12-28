@@ -10,6 +10,10 @@ import (
 // verified byte-for-byte against them; the table covers every rule family of the
 // Porter2 implementation (exceptions, step 0–5, region prefixes, y-ing specials,
 // logy handling and short-syllable edges).
+// goldenEnglishStems 保存从 Xapian 2.2.1 自身的 Stem("english")（libxapian
+// 内置的 Snowball 算法）采集的词→词干对。englishStemmer 与之逐字节核对；
+// 该表覆盖 Porter2 实现的每个规则族（例外词、step 0–5、区域前缀、
+// y-ing 特例、logy 处理和短音节边界）。
 const goldenEnglishStems = `
 skis	ski
 skies	sky
@@ -225,6 +229,7 @@ func TestNewStemLanguages(t *testing.T) {
 		defer st.Close()
 	}
 	// Xapian language names are case-sensitive.
+	// Xapian 语言名区分大小写。
 	if _, err := NewStem("English"); !IsTypeError(err, "InvalidArgumentError") {
 		t.Fatalf("NewStem(English) should be InvalidArgumentError, got %v", err)
 	}
@@ -239,6 +244,8 @@ func TestNewStemLanguages(t *testing.T) {
 // CJK and other non-grouping input must pass through untouched (libxapian's
 // runtime treats any character outside the algorithm's groups as a consonant;
 // verified against Xapian 2.2.1's Stem("english")).
+// CJK 及其他无法归组的输入必须原样通过（libxapian 的运行时把算法分组之外的
+// 任何字符都当作辅音；已对照 Xapian 2.2.1 的 Stem("english") 验证）。
 func TestStemNonLatinPassthrough(t *testing.T) {
 	s := englishStemmer{}
 	for _, w := range []string{"羽毛球拍", "怡宝水555ml", "café-ish"} {

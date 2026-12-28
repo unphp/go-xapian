@@ -10,10 +10,22 @@
 // The replica directory gets two database slots (replica_0/replica_1) and an
 // XAPIANDB stub naming the live one; open the directory with Xapian
 // (Xapian::Database("dir")) or OpenGlass to search the replica.
+// xapian-replicate 命令使用 libxapian 的复制协议，使 glass 数据库的
+// 副本与复制服务器（xapian-replicate-server，可以是本包的或
+// libxapian 的）保持同步。其选项与原生 xapian-replicate 工具一致。
+//
+// 用法：
+//
+//	xapian-replicate -h HOST -p PORT [OPTIONS] REPLICA_DIRECTORY
+//
+// 副本目录会获得两个数据库槽位（replica_0/replica_1）和一个
+// 指明当前使用哪个槽位的 XAPIANDB 存根；用 Xapian
+// （Xapian::Database("dir")）或 OpenGlass 打开该目录即可搜索副本。
 // Copyright (C) The Xapian developers (original C++ code).
 // Copyright (C) 2026 unphp (Go port).
 //
 // Ported from xapian-core 2.2.1: bin/xapian-replicate.cc.
+// 移植自 xapian-core 2.2.1：bin/xapian-replicate.cc。
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -86,6 +98,8 @@ func main() {
 
 // splitWriter sends progress to stdout and errors to stderr like the native
 // tool (its "xapian-replicate: <error>" lines go to cerr).
+// splitWriter 像原生工具一样把进度发送到 stdout、错误发送到 stderr
+// （其 "xapian-replicate: <error>" 行写入 cerr）。
 type splitWriter struct{ progress, errors *os.File }
 
 func (w *splitWriter) Write(p []byte) (int, error) {

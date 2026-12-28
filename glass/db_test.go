@@ -14,6 +14,8 @@ import (
 
 // buildSample writes the standard six-document corpus (the same texts as the
 // libxapian fixture) plus a synonym and spelling words into a new database.
+// buildSample 将标准的六文档语料库（与 libxapian 夹具相同的文本）连同一条
+// 同义词和若干拼写词写入一个新数据库。
 func buildSample(t *testing.T, dir string) {
 	t.Helper()
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -33,6 +35,7 @@ func buildSample(t *testing.T, dir string) {
 	}
 	for _, d := range texts {
 		// Manual term generation: lowercase words, position = word index + 1.
+		// 手动生成词项：单词转小写，位置 = 词序号 + 1。
 		terms := map[string]*termPosting{}
 		var order []string
 		wordStart := -1
@@ -106,6 +109,7 @@ func TestRoundTripThroughOwnReader(t *testing.T) {
 	}
 	lt.Close()
 	// Metadata and value statistics live in the postlist table.
+	// 元数据和值统计信息存放在 postlist 表中。
 	pb, _ := OpenTable(dir, Postlist, v.Roots[Postlist], v.Revision)
 	if tag, _, _ := pb.Get(MetadataKey("author")); string(tag) != "go-xapian-pure" {
 		t.Fatalf("metadata = %q", tag)
@@ -121,6 +125,8 @@ func TestRoundTripThroughOwnReader(t *testing.T) {
 
 // TestRevisions exercises add / replace / delete across several revisions
 // and checks the statistics the version file carries.
+// TestRevisions 跨越多个修订号演练添加/替换/删除，并检查 version 文件携带的
+// 统计信息。
 func TestRevisions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	buildSample(t, dir)
@@ -129,6 +135,7 @@ func TestRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Replace document 6 (length 1) with a longer one; delete document 5.
+	// 将文档 6（长度为 1）替换为更长的文档；删除文档 5。
 	db.ReplaceDocument(6, docRecord{Data: "xapian xapian xapian"}, []termPosting{
 		{Term: "xapian", Wdf: 3, Pos: []uint32{1, 2, 3}}})
 	db.DeleteDocument(5)
@@ -136,6 +143,7 @@ func TestRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Add a new document.
+	// 添加一个新文档。
 	_, _ = db.AddDocument(docRecord{Data: "brand new"}, []termPosting{{Term: "brand", Wdf: 1}, {Term: "new", Wdf: 1}})
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
@@ -147,16 +155,20 @@ func TestRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// buildSample commits revision 1; the two commits above make 3.
+	// buildSample 提交了修订号 1；上面的两次提交使其变为 3。
 	if v.Revision != 3 || rev != 3 {
 		t.Fatalf("revision = %d / %d", v.Revision, rev)
 	}
 	// doccount: 6 - 1 (doc 5) + 1 (doc 7) = 6; total length: 17 - 2 (doc 5)
 	// - 1 + 3 (doc 6) + 2 (doc 7) = 19.
+	// doccount：6 - 1（文档 5）+ 1（文档 7）= 6；总长度：17 - 2（文档 5）
+	// - 1 + 3（文档 6）+ 2（文档 7）= 19。
 	if v.DocCount != 6 || v.TotalLen != 19 || v.LastDocID != 7 {
 		t.Fatalf("stats after revisions = %+v", v)
 	}
 	tb, _ := OpenTable(dir, Postlist, v.Roots[Postlist], v.Revision)
 	// "xapian": docs 1,2,3,4 unchanged, doc 6 now wdf 3 -> tf 5, cf 8.
+	// “xapian”：文档 1、2、3、4 未变，文档 6 现在 wdf 为 3 -> tf 5、cf 8。
 	pl, _ := ReadPostingList(tb, "xapian")
 	if pl.TermFreq != 5 || pl.CollectionFreq != 8 || len(pl.Entries) != 5 || pl.Entries[4].Wdf != 3 {
 		t.Fatalf("xapian after revisions = %+v", pl)
@@ -173,6 +185,9 @@ func TestRevisions(t *testing.T) {
 	// live values (4) while the bounds only ever widen, so the upper bound
 	// stays "violet" from the first revision even though "orange" and
 	// "violet" documents are gone.
+	// 值统计的演化与 GlassValueManager 相同（已针对这一确切序列用 libxapian
+	// 2.2.1 验证）：频率跟随活跃值（4），而上下界只会放宽，因此即使 "orange"
+	// 和 "violet" 文档已被删除，上界从第一个修订号起就一直是 "violet"。
 	if tag, _, _ := tb.Get(ValueStatsKey(0)); tag == nil {
 		t.Fatal("slot 0 value statistics missing after revisions")
 	} else if vs, _ := DecodeValueStats(tag); vs.Freq != 4 || vs.LowerBound != "blue" || vs.UpperBound != "violet" {
@@ -183,6 +198,8 @@ func TestRevisions(t *testing.T) {
 
 // TestEmptyDatabaseOperations covers commits on an empty database and
 // spelling on a database that had no spelling before.
+// TestEmptyDatabaseOperations 覆盖空数据库上的提交，以及之前没有拼写数据的
+// 数据库上的拼写操作。
 func TestEmptyDatabaseOperations(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -191,6 +208,8 @@ func TestEmptyDatabaseOperations(t *testing.T) {
 	}
 	// An empty commit is a no-op (GlassDatabase::apply): the database stays
 	// a valid revision-0 database, as libxapian leaves it.
+	// 空提交是无操作（GlassDatabase::apply）：数据库保持为有效的修订号 0
+	// 数据库，正如 libxapian 所留下的那样。
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -204,12 +223,14 @@ func TestEmptyDatabaseOperations(t *testing.T) {
 		}
 	}
 	// Spelling on a fresh table.
+	// 在全新的表上添加拼写。
 	db.AddSpelling("word", 3)
 	db.AddSpelling("world", 1)
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	// Then add a document and more spelling together.
+	// 然后同时添加一个文档和更多拼写数据。
 	_, _ = db.AddDocument(docRecord{Data: "x"}, []termPosting{{Term: "word", Wdf: 1}})
 	db.AddSpelling("word", 2)
 	if err := db.Commit(); err != nil {
@@ -231,6 +252,9 @@ func TestEmptyDatabaseOperations(t *testing.T) {
 // start before the document being looked up are decoded for every document
 // (FindGE leaves the cursor on the covering chunk; stepping back to the
 // previous key lost all values but the first document's).
+// TestValueChunksAcrossDocuments 检查：当值流中的块起始于被查找文档之前时，
+// 每个文档都能正确解码（FindGE 会把游标留在覆盖它的块上；步退到前一个键会
+// 丢失除第一个文档之外的所有值）。
 func TestValueChunksAcrossDocuments(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -258,6 +282,7 @@ func TestValueChunksAcrossDocuments(t *testing.T) {
 	}
 	check(db)
 	// A fresh handle reads the committed tables rather than the write buffers.
+	// 新句柄读取已提交的表，而不是写入缓冲区。
 	db.Close()
 	db2, err := OpenWritable(dir, Options{})
 	if err != nil {
@@ -271,6 +296,9 @@ func TestValueChunksAcrossDocuments(t *testing.T) {
 // already a valid revision-0 glass database, as libxapian's DB_CREATE leaves:
 // the version file exists and the tables libxapian creates eagerly
 // (postlist, termlist) exist even as empty files.
+// TestCreateWritesInitialVersion 检查新创建的数据库已经是有效的修订号 0 glass
+// 数据库，正如 libxapian 的 DB_CREATE 所留下的那样：version 文件存在，且
+// libxapian 主动创建的表（postlist、termlist）即使为空文件也存在。
 func TestCreateWritesInitialVersion(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -297,6 +325,7 @@ func TestCreateWritesInitialVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The revision-0 database can be reopened and committed to.
+	// 修订号 0 的数据库可以被重新打开并提交。
 	db, err = OpenWritable(dir, Options{})
 	if err != nil {
 		t.Fatalf("reopen of the initial database: %v", err)
@@ -315,6 +344,7 @@ func TestCreateWritesInitialVersion(t *testing.T) {
 }
 
 // addTestDoc adds a small document for the tests in this file.
+// addTestDoc 为本文件中的测试添加一个小文档。
 func addTestDoc(db *DB, text string, terms ...string) {
 	var tps []TermPosting
 	for i, term := range terms {
@@ -327,6 +357,9 @@ func addTestDoc(db *DB, text string, terms ...string) {
 // opened at an older snapshot revision reports ErrDatabaseModified when it
 // reaches a block written by a newer revision (libxapian throws
 // DatabaseModifiedError in this case so the caller can reopen).
+// TestStaleBlockDetected 检查读取端的陈旧块检查：以较旧快照修订号打开的表在
+// 遇到由较新修订号写入的块时会报告 ErrDatabaseModified（libxapian 在这种情况
+// 下抛出 DatabaseModifiedError，以便调用方重新打开）。
 func TestStaleBlockDetected(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	buildSample(t, dir)
@@ -350,6 +383,8 @@ func TestStaleBlockDetected(t *testing.T) {
 	}
 	// The current root block was written by revision 2; opening it as a
 	// revision-1 snapshot must fail with ErrDatabaseModified.
+	// 当前根块由修订号 2 写入；将它作为修订号 1 的快照打开必须以
+	// ErrDatabaseModified 失败。
 	tb, err := OpenTable(dir, Postlist, v.Roots[Postlist], 1)
 	if err != nil {
 		t.Fatal(err)
@@ -360,6 +395,7 @@ func TestStaleBlockDetected(t *testing.T) {
 		t.Fatalf("FindGE = %v, want ErrDatabaseModified", err)
 	}
 	// Reading at the right revision works.
+	// 以正确的修订号读取可以正常工作。
 	tb2, err := OpenTable(dir, Postlist, v.Roots[Postlist], v.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -373,6 +409,8 @@ func TestStaleBlockDetected(t *testing.T) {
 
 // collectRevisionBlocks returns the raw blocks reachable from a table's root
 // at a revision (all B-tree nodes), for the concurrent-reader invariant test.
+// collectRevisionBlocks 返回某个修订号下从表根可达的原始块（所有 B 树节点），
+// 供并发读不变量测试使用。
 func collectRevisionBlocks(t *testing.T, dir string, id int, root RootInfo, rev uint32) map[uint32][]byte {
 	t.Helper()
 	tb, err := OpenTable(dir, id, root, rev)
@@ -410,6 +448,10 @@ func collectRevisionBlocks(t *testing.T, dir string, id int, root RootInfo, rev 
 // not reused until a later commit).  So a reader holding the old revision —
 // or a copy being sent from it — stays intact while the next revision is
 // being built.
+// TestCommitKeepsPreviousRevisionBlocks 检查无锁复制主节点所依赖的并发不变量：
+// 提交绝不会覆盖仍被其替换的修订号引用的块（某次提交释放的块在之后的提交之前
+// 不会被复用）。因此持有旧修订号（或正在从它发送副本）的读取者在构建下一个
+// 修订号期间保持完好。
 func TestCommitKeepsPreviousRevisionBlocks(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	buildSample(t, dir)
@@ -477,6 +519,10 @@ func TestCommitKeepsPreviousRevisionBlocks(t *testing.T) {
 // B-tree components and leaves.  The second commit has to read the existing
 // chunked stream back through the write cursor; it used to treat continuation
 // components as separate keys and loop decoding garbage (CPU/memory blowup).
+// TestChunkedValueStreamMultipleCommits 锁定一个写视图游标缺陷：在小块大小下，
+// 值块或倒排表块标签会跨越多个 B 树组成部分和叶子节点。第二次提交必须通过写
+// 游标读回现有的分块流；过去它把后续组成部分当作独立的键，并循环解码垃圾数据
+// （导致 CPU/内存暴涨）。
 func TestChunkedValueStreamMultipleCommits(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true, BlockSize: 2048})
@@ -497,6 +543,8 @@ func TestChunkedValueStreamMultipleCommits(t *testing.T) {
 	}
 	// The second commit rebuilds the posting list of "common" (more than one
 	// chunk) and the value stream (chunk tags larger than a leaf block).
+	// 第二次提交会重建 "common" 的倒排表（超过一个块）和值流（块标签大于
+	// 一个叶子块）。
 	addTestDoc(db, "last", "common", "last")
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
@@ -518,6 +566,7 @@ func TestChunkedValueStreamMultipleCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A fresh handle must read the committed stream too.
+	// 新句柄也必须能读取已提交的流。
 	db2, err := OpenWritable(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -537,6 +586,11 @@ func TestChunkedValueStreamMultipleCommits(t *testing.T) {
 // delete those too, else libxapian rejects the database ("First chunk for
 // term is a continuation chunk").  Every commit on a database with more than
 // 2000 documents used to hit this.
+// TestStaleContinuationChunksRemoved 锁定一个数据库损坏缺陷：具有多个块的倒排表
+// （或 doclen 列表）会把后续块保存在独立的键（<term>\0<did>）下；重写该列表时
+// 必须一并删除这些键，否则 libxapian 会拒绝该数据库（"First chunk for term is
+// a continuation chunk"）。过去在超过 2000 个文档的数据库上每次提交都会触发
+// 此问题。
 func TestStaleContinuationChunksRemoved(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -562,6 +616,8 @@ func TestStaleContinuationChunksRemoved(t *testing.T) {
 	}
 	// Exactly: null key, doclen chunks, and "b" chunks — nothing from the
 	// previous revision's chunking may remain.
+	// 恰好保留：null 键、doclen 块和 "b" 块——前一个修订号分块的任何残留都
+	// 不得留下。
 	tb, err := OpenTable(dir, Postlist, v.Roots[Postlist], v.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -578,6 +634,9 @@ func TestStaleContinuationChunksRemoved(t *testing.T) {
 	// libxapian flushes a chunk once its entry data reaches 2000 bytes:
 	// each of the two lists (doclen, term "b") holds 2299 two-byte entries,
 	// giving three chunks each (first dids 1, 1002, 2003).
+	// libxapian 在块的条目数据达到 2000 字节时刷新一个块：两个列表（doclen、
+	// 词项 "b"）各持有 2299 个两字节条目，各产生三个块（首 did 分别为 1、
+	// 1002、2003）。
 	if len(keys) != 6 {
 		t.Fatalf("postlist keys = %d (%q), want 6", len(keys), keys)
 	}
@@ -606,6 +665,8 @@ func TestStaleContinuationChunksRemoved(t *testing.T) {
 // TestDeleteLastValuedDocumentCommits locks a hang: deleting the last
 // document that has a value left the value chunk as the table's last key and
 // the stream rebuild looped forever on it.
+// TestDeleteLastValuedDocumentCommits 锁定一个挂起缺陷：删除最后一个带值的文档
+// 后，值块成为表的最后一个键，流重建会在其上无限循环。
 func TestDeleteLastValuedDocumentCommits(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -643,6 +704,10 @@ func TestDeleteLastValuedDocumentCommits(t *testing.T) {
 // replace of an unused docid adds, delete of a missing docid is
 // DocNotFoundError, single-character spelling words are not stored, and
 // version statistics are updated monotonically like GlassVersion.
+// TestLibxapianSemantics 固定了针对 libxapian 2.2.1 测得的行为（见本次会话验证
+// 中的原生探针）：wdf 为 0 的词项会索引到词表和倒排表中，词项长度上限为 245，
+// 替换未使用的 docid 等同于添加，删除不存在的 docid 为 DocNotFoundError，
+// 单字符拼写词不被存储，版本统计像 GlassVersion 一样单调更新。
 func TestLibxapianSemantics(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -652,6 +717,9 @@ func TestLibxapianSemantics(t *testing.T) {
 	// wdf-0 term: termfreq 1, in termlist with wdf 0, in posting list wdf 0,
 	// unique terms 1, doclen 1, wdf_ubound unaffected (stays 0 until a
 	// non-zero wdf is seen; here "normal" has wdf 1 so it becomes 1).
+	// wdf 为 0 的词项：termfreq 为 1，在词表中 wdf 为 0，在倒排表中 wdf 为 0，
+	// unique terms 为 1，doclen 为 1，wdf_ubound 不受影响（在看到非零 wdf 之前
+	// 保持 0；这里 "normal" 的 wdf 为 1，所以它变为 1）。
 	_, _ = db.AddDocument(docRecord{Data: "x"}, []termPosting{{Term: "zwdf0", Wdf: 0}, {Term: "normal", Wdf: 1}})
 	if err := db.Commit(); err != nil {
 		t.Fatal(err)
@@ -690,6 +758,7 @@ func TestLibxapianSemantics(t *testing.T) {
 	}
 
 	// Term too long.
+	// 词项过长。
 	db, _ = OpenWritable(dir, Options{})
 	long := make([]byte, 246)
 	for i := range long {
@@ -697,6 +766,8 @@ func TestLibxapianSemantics(t *testing.T) {
 	}
 	// An over-long term is rejected by AddDocument itself (libxapian's
 	// add_document throws), consuming no docid; exactly 245 is accepted.
+	// 过长的词项会被 AddDocument 本身拒绝（libxapian 的 add_document 会抛出
+	// 异常），不消耗 docid；恰好 245 字节则被接受。
 	if _, err := db.AddDocument(docRecord{Data: "y"}, []termPosting{{Term: string(long), Wdf: 1}}); !errors.Is(err, ErrTermTooLong) {
 		t.Fatalf("over-long term: AddDocument = %v, want ErrTermTooLong", err)
 	}
@@ -708,6 +779,7 @@ func TestLibxapianSemantics(t *testing.T) {
 	}
 	// Delete of a missing docid is DocNotFoundError; replace of an unused
 	// docid adds.
+	// 删除不存在的 docid 是 DocNotFoundError；替换未使用的 docid 等同于添加。
 	if err := db.DeleteDocument(99); err == nil {
 		t.Fatal("DeleteDocument(99) on a missing document should fail")
 	}
@@ -721,6 +793,7 @@ func TestLibxapianSemantics(t *testing.T) {
 		t.Fatalf("after replace-add: lastdocid=%d doccount=%d, want 50/3", v.LastDocID, v.DocCount)
 	}
 	// Single-character spelling words are not stored.
+	// 单字符拼写词不被存储。
 	db.AddSpelling("a", 1)
 	db.AddSpelling("ab", 2)
 	if err := db.Commit(); err != nil {
@@ -739,6 +812,11 @@ func TestLibxapianSemantics(t *testing.T) {
 // staged-but-uncommitted docid and accumulates values from each staged
 // replacement instead; both databases pass xapian-check, libxapian reads
 // Go's output identically for terms, positions, doclens and statistics.)
+// TestStagedReplaceSemantics 固定了在同一个提交内对同一 docid 暂存多个操作时
+// Go 的语义：最后暂存的状态生效，文档恰好写入一次，词表、值和 doclen 自洽。
+// （libxapian 2.2.1 对已暂存但未提交的 docid 走 add_document_ 捷径，并改为从
+// 每次暂存的替换中累积值；两个数据库都能通过 xapian-check，libxapian 对 Go
+// 输出的词项、位置、doclen 和统计的读取结果完全相同。）
 func TestStagedReplaceSemantics(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -746,6 +824,7 @@ func TestStagedReplaceSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Add, replace, delete, replace again — all before one commit.
+	// 添加、替换、删除、再次替换——全部在一次提交之前。
 	did, _ := db.AddDocument(docRecord{Data: "v1", Values: map[uint32]string{1: "one"}},
 		[]termPosting{{Term: "a", Wdf: 1}})
 	if err := db.ReplaceDocument(did, docRecord{Data: "v2", Values: map[uint32]string{2: "two"}},
@@ -790,6 +869,10 @@ func TestStagedReplaceSemantics(t *testing.T) {
 // table modifications behind; the database stays at its previous revision
 // and a later commit works normally.  (An over-long term is rejected at
 // AddDocument like libxapian's add_document, so it never reaches Commit.)
+// TestCommitRollsBackOnFailure 对应 GlassWritableDatabase 的
+// modifications_failed()：中途失败的提交不会留下部分表修改；数据库停留在
+// 之前的修订号，之后的提交正常工作。（过长的词项会像 libxapian 的
+// add_document 那样在 AddDocument 时被拒绝，因此永远不会到达 Commit。）
 func TestCommitRollsBackOnFailure(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -803,6 +886,7 @@ func TestCommitRollsBackOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Over-long term: rejected at add time, nothing staged, no docid used.
+	// 过长词项：在添加时被拒绝，没有暂存任何内容，也不消耗 docid。
 	long := make([]byte, 300)
 	for i := range long {
 		long[i] = 'x'
@@ -821,6 +905,8 @@ func TestCommitRollsBackOnFailure(t *testing.T) {
 	}
 	// rollback() must also leave a clean writer after a failed write:
 	// simulate one by closing the table files under the writer.
+	// rollback() 还必须在写入失败后留下干净的写入器：通过关闭写入器下的表文件
+	// 来模拟一次失败。
 	if _, err := db.AddDocument(docRecord{Data: "later"}, []termPosting{{Term: "later", Wdf: 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -838,6 +924,7 @@ func TestCommitRollsBackOnFailure(t *testing.T) {
 		t.Fatalf("rolled-back commit left term later (tf %d)", pl.TermFreq)
 	}
 	// The writer is usable again afterwards.
+	// 之后写入器可再次使用。
 	if _, err := db.AddDocument(docRecord{Data: "again"}, []termPosting{{Term: "again", Wdf: 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -856,6 +943,11 @@ func TestCommitRollsBackOnFailure(t *testing.T) {
 // failed to bound its reader by the next chunk and later rewrote chunks
 // with overlapping docid ranges, so reads could return stale values.  After
 // any sequence of commits the chunks of a slot must partition the stream.
+// TestValueStreamChunksStayDisjoint 锁定在对 libxapian 的随机差分测试中发现的
+// 一个数据库损坏缺陷：当一次提交更新的文档 docid 早于该槽的第一个块（例如
+// 删除操作）时，更新器未能用下一个块来约束其读取器，之后又重写了 docid 范围
+// 重叠的块，导致读取可能返回过期值。在任何提交序列之后，一个槽的各块都必须
+// 划分整个流。
 func TestValueStreamChunksStayDisjoint(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -911,6 +1003,7 @@ func TestValueStreamChunksStayDisjoint(t *testing.T) {
 		_ = chunks
 	}
 	// Revision 1: three chunks.
+	// 修订号 1：三个块。
 	for i := 1; i <= 120; i++ {
 		if _, err := db.AddDocument(docRecord{Data: "x", Values: map[uint32]string{0: val(i)}}, []termPosting{{Term: "t", Wdf: 1}}); err != nil {
 			t.Fatal(err)
@@ -922,6 +1015,8 @@ func TestValueStreamChunksStayDisjoint(t *testing.T) {
 	check("rev1")
 	// Revision 2: a commit whose first value change is a deletion below the
 	// first chunk's range, followed by updates in later chunks.
+	// 修订号 2：一次提交，其第一个值变更是在第一个块范围之下的删除，随后是
+	// 后续块中的更新。
 	for _, d := range []uint32{1, 50, 100} {
 		db.DeleteDocument(d)
 	}
@@ -935,9 +1030,11 @@ func TestValueStreamChunksStayDisjoint(t *testing.T) {
 	}
 	check("rev2")
 	// Every live value must be readable exactly once.
+	// 每个活跃值必须恰好可读一次。
 	seen := map[uint32]int{}
 	// Walk slot 0's value stream with the ported reader over the
 	// committed table.
+	// 在已提交的表中用移植的读取器遍历槽 0 的值流。
 	db.Close()
 	v, err := ReadVersionFile(dir)
 	if err != nil {
@@ -969,6 +1066,8 @@ func TestValueStreamChunksStayDisjoint(t *testing.T) {
 // TestValueStatsMonotone pins GlassValueManager's statistics semantics
 // (verified against libxapian 2.2.1 for this sequence): bounds only widen,
 // never tighten on deletion, and are reset only when the slot empties.
+// TestValueStatsMonotone 固定 GlassValueManager 的统计语义（已针对这一序列用
+// libxapian 2.2.1 验证）：边界只会放宽，不会因删除而收紧，且仅在槽为空时重置。
 func TestValueStatsMonotone(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -997,6 +1096,7 @@ func TestValueStatsMonotone(t *testing.T) {
 		t.Fatalf("commit1: %+v", vs)
 	}
 	// Deleting the "beta" document must not raise the lower bound.
+	// 删除 "beta" 文档不得提高下界。
 	if err := db.DeleteDocument(beta); err != nil {
 		t.Fatal(err)
 	}
@@ -1012,6 +1112,7 @@ func TestValueStatsMonotone(t *testing.T) {
 		t.Fatalf("commit3: %+v", vs)
 	}
 	// Delete everything but "gamma": bounds stay (stale but valid).
+	// 删除除 "gamma" 之外的所有文档：边界保持不变（陈旧但有效）。
 	for _, d := range db.DocIDs() {
 		if v := db.Doc(d).Values[0]; v != "gamma" {
 			if err := db.DeleteDocument(d); err != nil {
@@ -1034,6 +1135,11 @@ func TestValueStatsMonotone(t *testing.T) {
 // GlassCursor::find_entry does).  Before that fix, value lookups returned
 // missing values for documents in some chunks once a slot's value stream had
 // several chunks.
+// TestValueLookupAcrossChunks 锁定一个 B 树查找缺陷：分支分隔键被截断为最短的
+// 区分前缀，因此搜索键可能被路由到一个其首个键大于搜索键的叶子。findInLeaf
+// 必须报告 "before the first item"，游标必须回退到前一个叶子的最后一个条目
+// （libxapian 的 GlassCursor::find_entry 即如此）。在此修复之前，一旦一个槽的
+// 值流有多个块，某些块中的文档值查找就会返回缺失值。
 func TestValueLookupAcrossChunks(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -1075,6 +1181,9 @@ func TestValueLookupAcrossChunks(t *testing.T) {
 // is flushed once its entry data reaches 2000 bytes) across incremental
 // commits: appending to a posting list must split chunks at the same first
 // docids a full encode would, and update the first chunk's frequencies.
+// TestIncrementalPostlistChunking 在增量提交间锁定 libxapian 的块大小规则
+// （条目数据达到 2000 字节时刷新一个块）：向倒排表追加时，分割出的块首 docid
+// 必须与完整编码相同，并更新第一个块的频率。
 func TestIncrementalPostlistChunking(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -1094,6 +1203,8 @@ func TestIncrementalPostlistChunking(t *testing.T) {
 	// Each entry is 2 bytes (did delta 0 + wdf 1), so 1001 entries fit in a
 	// chunk (1 + 2*1000 = 2001 bytes >= 2000); the next chunks start at
 	// dids 1002 and 2003.
+	// 每个条目 2 字节（did 增量 0 + wdf 1），因此一个块可容纳 1001 个条目
+	// （1 + 2*1000 = 2001 字节 >= 2000）；后续块起始于 did 1002 和 2003。
 	add(1, 700)
 	add(701, 2000)
 	add(2001, 2500)
@@ -1152,6 +1263,9 @@ func TestIncrementalPostlistChunking(t *testing.T) {
 // ReplaceDocument copy the record and terms they stage: callers (including
 // the benchmarks and the main package's wrappers) reuse slices and maps
 // between calls.  An aliased terms slice silently mixed documents' terms.
+// TestStagedInputsAreCopied 锁定一条契约：AddDocument 和 ReplaceDocument 会复制
+// 它们暂存的记录和词项；调用方（包括基准测试和主包的包装器）会在调用之间重用
+// 切片和映射。被别名的词项切片会悄悄混入多个文档的词项。
 func TestStagedInputsAreCopied(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := OpenWritable(dir, Options{Create: true})
@@ -1164,6 +1278,7 @@ func TestStagedInputsAreCopied(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Mutate everything the caller passed in before committing.
+	// 在提交之前修改调用方传入的所有内容。
 	vals[0] = "changed"
 	vals[2] = "added"
 	terms[0].Term = "gamma"

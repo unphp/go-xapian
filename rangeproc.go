@@ -2,6 +2,8 @@
 //
 // API and behaviour follow libxapian 2.2.1 (api/queryparser.cc (RangeProcessor, NumberRangeProcessor, DateRangeProcessor)); the implementation is original.
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// API 和行为遵循 libxapian 2.2.1（api/queryparser.cc 中的 RangeProcessor、
+// NumberRangeProcessor、DateRangeProcessor）；实现为原创。
 
 package xapian
 
@@ -13,6 +15,9 @@ import (
 // ValueRangeProcessor decides whether a "lo..hi" token from a query belongs
 // to it and turns it into a value-range query (Xapian::ValueRangeProcessor).
 // CheckRange returns ok=false when the range is not theirs.
+// ValueRangeProcessor 判断查询中的 "lo..hi" token 是否属于它，并将其
+// 转换为值范围查询（Xapian::ValueRangeProcessor）。范围不属于它时
+// CheckRange 返回 ok=false。
 type ValueRangeProcessor interface {
 	CheckRange(lo, hi string) (op QueryOp, slot ValueSlot, loVal, hiVal string, ok bool)
 }
@@ -20,23 +25,32 @@ type ValueRangeProcessor interface {
 // RangeProcessor is the plain string processor: an optional prefix (or
 // suffix when suffix=true) must be present and is stripped before the
 // bounds are compared as strings (Xapian::StringValueRangeProcessor).
+// RangeProcessor 是普通字符串处理器：必须存在可选的前缀（当 suffix=true
+// 时为后缀），并在按字符串比较边界之前将其去掉
+// （Xapian::StringValueRangeProcessor）。
 type RangeProcessor struct {
 	Slot ValueSlot
-	Str  string // prefix (or suffix when Suffix is set)
+	Str  string // prefix (or suffix when Suffix is set) （中文：前缀；当 Suffix 置位时为后缀）
 	// Suffix matches Str at the end of the bounds (Xapian::RP_SUFFIX).
+	// Suffix 匹配边界末尾的 Str（Xapian::RP_SUFFIX）。
 	Suffix bool
 	// Repeated lets both bounds carry the prefix/suffix
 	// (Xapian::RP_REPEATED); without it only the lower bound is stripped.
+	// Repeated 允许上下边界都带有前缀/后缀（Xapian::RP_REPEATED）；
+	// 未设置时只去掉下边界的。
 	Repeated bool
 }
 
 // NewStringValueRangeProcessor mirrors Xapian::StringValueRangeProcessor.
+// NewStringValueRangeProcessor 对应 Xapian::StringValueRangeProcessor。
 func NewStringValueRangeProcessor(slot ValueSlot, str string) *RangeProcessor {
 	return &RangeProcessor{Slot: slot, Str: str}
 }
 
 // strip removes the processor's prefix or suffix from the bounds exactly as
 // RangeProcessor::check_range does; ok is false when the range is not ours.
+// strip 与 RangeProcessor::check_range 一致地从边界中去掉处理器的前缀或后缀；
+// 范围不属于它时 ok 为 false。
 func (rp *RangeProcessor) strip(b, e string) (string, string, bool) {
 	str := rp.Str
 	if str == "" {
@@ -88,6 +102,7 @@ func (rp *RangeProcessor) strip(b, e string) (string, string, bool) {
 }
 
 // CheckRange implements ValueRangeProcessor (RangeProcessor::check_range).
+// CheckRange 实现 ValueRangeProcessor（RangeProcessor::check_range）。
 func (rp *RangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, string, string, bool) {
 	b, e, ok := rp.strip(b, e)
 	if !ok {
@@ -105,6 +120,8 @@ func (rp *RangeProcessor) plainRange(b, e string) (QueryOp, ValueSlot, string, s
 
 // NumberRangeProcessor compares numeric bounds through
 // SortableSerialise (Xapian::NumberValueRangeProcessor).
+// NumberRangeProcessor 通过 SortableSerialise 比较数值边界
+// （Xapian::NumberValueRangeProcessor）。
 type NumberRangeProcessor struct {
 	Slot     ValueSlot
 	Str      string
@@ -113,11 +130,13 @@ type NumberRangeProcessor struct {
 }
 
 // NewNumberValueRangeProcessor mirrors Xapian::NumberValueRangeProcessor.
+// NewNumberValueRangeProcessor 对应 Xapian::NumberValueRangeProcessor。
 func NewNumberValueRangeProcessor(slot ValueSlot, str string) *NumberRangeProcessor {
 	return &NumberRangeProcessor{Slot: slot, Str: str}
 }
 
 // CheckRange implements ValueRangeProcessor.
+// CheckRange 实现 ValueRangeProcessor。
 func (np *NumberRangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, string, string, bool) {
 	base := RangeProcessor{Slot: np.Slot, Str: np.Str, Suffix: np.Suffix, Repeated: np.Repeated}
 	b, e, ok := base.strip(b, e)
@@ -146,6 +165,7 @@ func (np *NumberRangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, str
 
 // parseRangeNumber mirrors strtod over the whole string followed by
 // sortable_serialise.
+// parseRangeNumber 对完整字符串执行与 strtod 相同的行为，再执行 sortable_serialise。
 func parseRangeNumber(s string) (string, bool) {
 	if s == "" {
 		return "", false
@@ -153,12 +173,17 @@ func parseRangeNumber(s string) (string, bool) {
 	// Go's ParseFloat accepts the same decimal/hex forms; reject inputs it
 	// accepts but strtod does not (underscores are rejected by strconv
 	// unless the string is cleaned, and Inf/NaN spellings are the same).
+	// Go 的 ParseFloat 接受相同的十进制/十六进制形式；拒绝它接受但 strtod
+	// 不接受（除非字符串被清理，否则 strconv 会拒绝下划线，而 Inf/NaN 的
+	// 写法相同）。
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return "", false
 	}
 	// Go accepts "1_0"?  No (underscores only with base prefix).  It also
 	// accepts "0x1p-2" like strtod.
+	// Go 会接受 "1_0" 吗？不会（下划线只能配合进制前缀）。
+	// 它也像 strtod 一样接受 "0x1p-2"。
 	ser, err := SortableSerialise(f)
 	if err != nil {
 		return "", false
@@ -168,6 +193,8 @@ func parseRangeNumber(s string) (string, bool) {
 
 // DateRangeProcessor accepts dates as YYYYMMDD, YYYY-MM-DD (or '.', '/'),
 // or DMY / MDY forms (Xapian::DateRangeProcessor).
+// DateRangeProcessor 接受 YYYYMMDD、YYYY-MM-DD（也支持 '.'、'/' 分隔）
+// 或 DMY / MDY 形式的日期（Xapian::DateRangeProcessor）。
 type DateRangeProcessor struct {
 	Slot      ValueSlot
 	Str       string
@@ -178,6 +205,7 @@ type DateRangeProcessor struct {
 }
 
 // NewDateValueRangeProcessor mirrors Xapian::DateValueRangeProcessor.
+// NewDateValueRangeProcessor 对应 Xapian::DateValueRangeProcessor。
 func NewDateValueRangeProcessor(slot ValueSlot, str string) *DateRangeProcessor {
 	return &DateRangeProcessor{Slot: slot, Str: str, EpochYear: 1970}
 }
@@ -275,6 +303,7 @@ func fmtInt(v, w int) string {
 }
 
 // CheckRange implements ValueRangeProcessor (DateRangeProcessor::operator()).
+// CheckRange 实现 ValueRangeProcessor（DateRangeProcessor::operator()）。
 func (dp *DateRangeProcessor) CheckRange(b, e string) (QueryOp, ValueSlot, string, string, bool) {
 	base := RangeProcessor{Slot: dp.Slot, Str: dp.Str, Suffix: dp.Suffix, Repeated: dp.Repeated}
 	b, e, ok := base.strip(b, e)

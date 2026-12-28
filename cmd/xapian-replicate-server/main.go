@@ -12,10 +12,23 @@
 //
 //	xapian-replicate-server -db /path/to/parent            # stdio, one client
 //	xapian-replicate-server -parent /path/to/parent -tcp :12345
+// xapian-replicate-server 命令使用 libxapian 的复制协议（1.0 版）为 Xapian
+// 副本提供 glass 数据库复制服务，所用的协议与 xapian-replicate-server 相同。
+// 原生 `xapian-replicate` 与本包的 Replica 客户端都可以从它同步。
+//
+// 数据库父目录中每个数据库占一个子目录；客户端按名称选择数据库。要支持增量
+// 复制，数据库写入时必须保留变更集（XAPIAN_MAX_CHANGESETS /
+// SetMaxChangesets）；否则每次同步都是完整复制。
+//
+// 用法：
+//
+//	xapian-replicate-server -db /path/to/parent            # 通过 stdio 服务单个客户端
+//	xapian-replicate-server -parent /path/to/parent -tcp :12345
 // Copyright (C) The Xapian developers (original C++ code).
 // Copyright (C) 2026 unphp (Go port).
 //
 // Ported from xapian-core 2.2.1: bin/xapian-replicate-server.cc.
+// 移植自 xapian-core 2.2.1：bin/xapian-replicate-server.cc。
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -68,6 +81,7 @@ func main() {
 }
 
 // stdioConn adapts stdin/stdout to net.Conn for ServeReplication.
+// stdioConn 将 stdin/stdout 适配为 net.Conn，供 ServeReplication 使用。
 type stdioConn struct{}
 
 func (stdioConn) Read(b []byte) (int, error)         { return os.Stdin.Read(b) }

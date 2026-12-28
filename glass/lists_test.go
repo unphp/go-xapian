@@ -7,9 +7,12 @@ import (
 
 // TestAllTermsList walks the whole dictionary and every prefix range,
 // comparing with ReadPostingList-based expectations.
+// TestAllTermsList 遍历整个词典和每个前缀范围，
+// 并与基于 ReadPostingList 的预期结果比较。
 func TestAllTermsList(t *testing.T) {
 	tb, _, _ := buildPostlistTestDB(t)
 	// expected: the terms a full-table walk finds, in key order
+	// 预期结果：全表遍历找到的词项，按键顺序排列
 	var want []string
 	cur := tb.Cursor()
 	cur.Rewind()
@@ -69,6 +72,7 @@ func TestAllTermsList(t *testing.T) {
 		}
 	}
 	// skip_to to every term, a few non-terms and past the end
+	// 对每个词项、几个非词项以及末尾之后做 skip_to
 	l := NewAllTermsList(tb, "")
 	for _, target := range append(append([]string{}, want...), "b", "n", "zzzzz", "~", "\x01") {
 		atEnd, err := l.SkipTo(target)
@@ -93,6 +97,7 @@ func TestAllTermsList(t *testing.T) {
 		}
 	}
 	// a prefix list ends at the first term outside the prefix
+	// 前缀列表在遇到第一个不属于该前缀的词项时结束
 	l = NewAllTermsList(tb, "med")
 	if atEnd, _ := l.Next(); atEnd || l.CurrentTerm() != "medium" {
 		t.Fatalf("prefix med: at_end=%v term=%q", atEnd, l.CurrentTerm())
@@ -116,6 +121,8 @@ func equalStrings(a, b []string) bool {
 
 // TestDocTermList compares the cursor-free term list iterator with the
 // whole-list decoder for every document.
+// TestDocTermList 对每个文档比较不使用游标的词表迭代器与
+// 整表解码器的结果。
 func TestDocTermList(t *testing.T) {
 	_, v, dir := buildPostlistTestDB(t)
 	tl, err := OpenTable(dir, Termlist, v.Roots[Termlist], v.Revision)
@@ -186,6 +193,7 @@ func TestDocTermList(t *testing.T) {
 			}
 		}
 		// skip_to to every term
+		// 对每个词项做 skip_to
 		for _, e := range decoded.Entries {
 			list, _ := NewDocTermList(tl, pl, pt, did)
 			atEnd, err := list.SkipTo(e.Term)
@@ -201,6 +209,7 @@ func TestDocTermList(t *testing.T) {
 
 // TestAllDocsPostLists checks the all-documents lists against the doclen
 // list's docids.
+// TestAllDocsPostLists 用文档长度表的 docid 检查全文档列表。
 func TestAllDocsPostLists(t *testing.T) {
 	tb, v, _ := buildPostlistTestDB(t)
 	all, err := ReadPostingList(tb, "")

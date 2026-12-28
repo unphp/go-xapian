@@ -14,6 +14,9 @@ type wantTerm struct {
 // against outputs captured from libxapian 2.2.1's TermGenerator (acronyms,
 // digit infixes, apostrophe/ampersand infixes, +/# suffixes, positioned
 // unigrams and non-positioned CJK n-gram bigrams).
+// TestTokenizerMatchesXapian 依据从 libxapian 2.2.1 的 TermGenerator 捕获的
+// 输出，锁定 TermGenerator 的断词规则（缩写词、数字中缀、撇号/和号中缀、
+// +/# 后缀、带位置的 unigram 以及不带位置的 CJK n-gram bigram）。
 func TestTokenizerMatchesXapian(t *testing.T) {
 	cases := []struct {
 		name     string

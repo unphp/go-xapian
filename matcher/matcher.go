@@ -9,6 +9,12 @@
 // (Matcher::get_local_mset), with collapsing (matcher/collapser.go) and
 // spies (matcher/spymaster.h).  A match decider, key maker and time limits
 // are not ported (Enquire has no API for them here).
+// 移植自 xapian-core 2.2.1：matcher/msetcmp.{h,cc}（结果排序）、
+// api/result.h（Result、convert_to_percent）、matcher/protomset.h（ProtoMSet：
+// 承载最差结果堆、阈值以及最终边界/估计计算的进行中 MSet），以及
+// matcher/matcher.cc 的本地部分（Matcher::get_local_mset），并包含折叠
+// （matcher/collapser.go）与 spy（matcher/spymaster.h）。匹配决策器、键生成器
+// 与时间限制未移植（此处的 Enquire 没有对应 API）。
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
 
@@ -25,6 +31,7 @@ import (
 type SortSetting int
 
 // The sort settings.
+// 排序设置。
 const (
 	SortRel SortSetting = iota
 	SortDocID
@@ -34,9 +41,11 @@ const (
 )
 
 // DocidOrder is Xapian::Enquire::docid_order.
+// DocidOrder 即 Xapian::Enquire::docid_order。
 type DocidOrder int
 
 // The docid orders.
+// docid 顺序。
 const (
 	Ascending DocidOrder = iota
 	Descending
@@ -44,51 +53,66 @@ const (
 )
 
 // Result is class Result (api/result.h).
+// Result 即类 Result（api/result.h）。
 type Result struct {
 	weight  float64
 	did     uint32
 	sortKey string
 	// collapseCount is Result::collapse_count.
+	// collapseCount 即 Result::collapse_count。
 	collapseCount uint32
 	percent       int
 	// collapseKey is Result::collapse_key (set by the Collapser).
+	// collapseKey 即 Result::collapse_key（由 Collapser 设置）。
 	collapseKey string
 }
 
 // NewResult is Result(weight, did).
+// NewResult 即 Result(weight, did)。
 func NewResult(weight float64, did uint32) Result { return Result{weight: weight, did: did} }
 
 // GetDocID is Result::get_docid.
+// GetDocID 即 Result::get_docid。
 func (r *Result) GetDocID() uint32 { return r.did }
 
 // GetWeight is Result::get_weight.
+// GetWeight 即 Result::get_weight。
 func (r *Result) GetWeight() float64 { return r.weight }
 
 // SetWeight is Result::set_weight.
+// SetWeight 即 Result::set_weight。
 func (r *Result) SetWeight(w float64) { r.weight = w }
 
 // GetSortKey is Result::get_sort_key.
+// GetSortKey 即 Result::get_sort_key。
 func (r *Result) GetSortKey() string { return r.sortKey }
 
 // SetSortKey is Result::set_sort_key.
+// SetSortKey 即 Result::set_sort_key。
 func (r *Result) SetSortKey(k string) { r.sortKey = k }
 
 // GetPercent is Result::get_percent.
+// GetPercent 即 Result::get_percent。
 func (r *Result) GetPercent() int { return r.percent }
 
 // GetCollapseCount is Result::get_collapse_count.
+// GetCollapseCount 即 Result::get_collapse_count。
 func (r *Result) GetCollapseCount() uint32 { return r.collapseCount }
 
 // SetCollapseCount is Result::set_collapse_count.
+// SetCollapseCount 即 Result::set_collapse_count。
 func (r *Result) SetCollapseCount(n uint32) { r.collapseCount = n }
 
 // GetCollapseKey is Result::get_collapse_key.
+// GetCollapseKey 即 Result::get_collapse_key。
 func (r *Result) GetCollapseKey() string { return r.collapseKey }
 
 // SetCollapseKey is Result::set_collapse_key.
+// SetCollapseKey 即 Result::set_collapse_key。
 func (r *Result) SetCollapseKey(k string) { r.collapseKey = k }
 
 // MSetCmp is MSetCmp: true when a sorts before b.
+// MSetCmp 即 MSetCmp：当 a 排在 b 之前时返回 true。
 type MSetCmp func(a, b *Result) bool
 
 func msetcmpByDocid(forwardDid bool) MSetCmp {
@@ -174,6 +198,7 @@ func cmpString(a, b string) int {
 }
 
 // GetMSetCmpFunction is get_msetcmp_function.
+// GetMSetCmpFunction 即 get_msetcmp_function。
 func GetMSetCmpFunction(sortBy SortSetting, sortForward, sortValueForward bool) MSetCmp {
 	switch sortBy {
 	case SortDocID:
@@ -190,7 +215,7 @@ func GetMSetCmpFunction(sortBy SortSetting, sortForward, sortValueForward bool) 
 			return msetcmpByValueThenRelevance(sortValueForward, true)
 		}
 		return msetcmpByValueThenRelevance(sortValueForward, false)
-	default: // REL_VAL
+	default: // REL_VAL（中文：默认分支 REL_VAL）
 		if sortForward {
 			return msetcmpByRelevanceThenValue(sortValueForward, true)
 		}
@@ -200,6 +225,8 @@ func GetMSetCmpFunction(sortBy SortSetting, sortForward, sortValueForward bool) 
 
 // protoHeap is ProtoMSet's min_heap with MCmpAdaptor: the front is the worst
 // result (std::heap with comp = mcmp).
+// protoHeap 是带 MCmpAdaptor 的 ProtoMSet min_heap：堆顶是最差结果
+// （等价于 comp = mcmp 的 std::heap）。
 type protoHeap struct {
 	idx       []int
 	protomset *ProtoMSet
@@ -208,6 +235,7 @@ type protoHeap struct {
 func (h *protoHeap) Len() int { return len(h.idx) }
 func (h *protoHeap) Less(i, j int) bool {
 	// container/heap keeps the "smallest" at the root; "smaller" is worse.
+	// container/heap 把“最小”元素放在根部；这里“更小”即更差。
 	return h.protomset.mcmp(&h.protomset.results[h.idx[j]], &h.protomset.results[h.idx[i]])
 }
 func (h *protoHeap) Swap(i, j int) { h.idx[i], h.idx[j] = h.idx[j], h.idx[i] }
@@ -223,6 +251,7 @@ func (h *protoHeap) Pop() interface{} {
 }
 
 // ProtoMSet is class ProtoMSet.
+// ProtoMSet 即类 ProtoMSet。
 type ProtoMSet struct {
 	maxSize                uint32
 	checkAtLeast           uint32
@@ -246,10 +275,13 @@ type ProtoMSet struct {
 	stopOnceFull           bool
 	// timeout is matcher/matchtimeout.h TimeOut: a deadline after which
 	// checked_enough() lets the match stop once the result set is full.
+	// timeout 对应 matcher/matchtimeout.h 的 TimeOut：超过该截止时间后，
+	// 只要结果集已满，checked_enough() 就允许匹配停止。
 	timeout *timeOut
 }
 
 // timeOut is class TimeOut (CLOCK_MONOTONIC timer with a flag).
+// timeOut 即类 TimeOut（带标志位的 CLOCK_MONOTONIC 定时器）。
 type timeOut struct {
 	expired  int32
 	deadline time.Time
@@ -267,6 +299,7 @@ func newTimeOut(limit float64) *timeOut {
 }
 
 // timedOut is TimeOut::timed_out.
+// timedOut 即 TimeOut::timed_out。
 func (t *timeOut) timedOut() bool {
 	if t.expired != 0 {
 		return true
@@ -284,6 +317,10 @@ func (t *timeOut) timedOut() bool {
 // total_subqs, pltree, collapse_key, collapse_max, percent_threshold,
 // percent_threshold_factor, max_possible, stop_once_full, time_limit).
 // collapseMax 0 means no collapsing, timeLimit <= 0 none.
+// NewProtoMSet 即 ProtoMSet(first, max_items, check_at_least, mcmp, sort_by,
+// total_subqs, pltree, collapse_key, collapse_max, percent_threshold,
+// percent_threshold_factor, max_possible, stop_once_full, time_limit)。
+// collapseMax 为 0 表示不折叠，timeLimit <= 0 表示不限制时间。
 func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy SortSetting, totalSubqs uint32, pltree *PostListTree, collapseKey, collapseMax uint32, percentThreshold int, percentThresholdFactor, maxPossible float64, stopOnceFull bool, timeLimit float64) *ProtoMSet {
 	p := &ProtoMSet{
 		checkAtLeast: checkAtLeast, sortBy: sortBy, mcmp: mcmp, first: first,
@@ -304,6 +341,7 @@ func NewProtoMSet(first, maxItems, checkAtLeast uint32, mcmp MSetCmp, sortBy Sor
 }
 
 // GetCollapser is ProtoMSet::get_collapser.
+// GetCollapser 即 ProtoMSet::get_collapser。
 func (p *ProtoMSet) GetCollapser() *Collapser { return p.collapser }
 
 func (p *ProtoMSet) size() uint32          { return uint32(len(p.results)) }
@@ -311,6 +349,7 @@ func (p *ProtoMSet) full() bool            { return p.size() == p.maxSize }
 func (p *ProtoMSet) GetMinWeight() float64 { return p.minWeight }
 
 // UpdateMaxWeight is ProtoMSet::update_max_weight.
+// UpdateMaxWeight 即 ProtoMSet::update_max_weight。
 func (p *ProtoMSet) UpdateMaxWeight(weight float64) {
 	if weight <= p.maxWeight {
 		return
@@ -328,6 +367,7 @@ func (p *ProtoMSet) checkedEnough() bool {
 	}
 	// If we've got a time limit, it's OK to stop once the proto-mset is
 	// full (ProtoMSet::checked_enough).
+	// 如果设了时间限制，那么只要 proto-mset 已满就可以停止（ProtoMSet::checked_enough）。
 	if p.knownMatchingDocs >= p.maxSize && p.timeout.timedOut() {
 		return true
 	}
@@ -335,6 +375,7 @@ func (p *ProtoMSet) checkedEnough() bool {
 }
 
 // handleMinWeightPending is ProtoMSet::handle_min_weight_pending.
+// handleMinWeightPending 即 ProtoMSet::handle_min_weight_pending。
 func (p *ProtoMSet) handleMinWeightPending(finalising bool) bool {
 	p.minWeightPending = false
 	weightFirst := p.sortBy == SortRel || p.sortBy == SortRelVal
@@ -379,6 +420,7 @@ func (p *ProtoMSet) handleMinWeightPending(finalising bool) bool {
 }
 
 // earlyReject is ProtoMSet::early_reject.
+// earlyReject 即 ProtoMSet::early_reject。
 func (p *ProtoMSet) earlyReject(newItem *Result, calculatedWeight bool, spymaster *SpyMaster) bool {
 	if p.minHeap.Len() == 0 {
 		return false
@@ -411,6 +453,7 @@ func (p *ProtoMSet) earlyReject(newItem *Result, calculatedWeight bool, spymaste
 }
 
 // process is ProtoMSet::process.
+// process 即 ProtoMSet::process。
 func (p *ProtoMSet) process(newItem Result, vsdoc *ValueStreamDocument) bool {
 	p.UpdateMaxWeight(newItem.weight)
 	if !p.collapser.Active() {
@@ -438,6 +481,7 @@ func (p *ProtoMSet) process(newItem Result, vsdoc *ValueStreamDocument) bool {
 }
 
 // add is ProtoMSet::add.
+// add 即 ProtoMSet::add。
 func (p *ProtoMSet) add(item Result) uint32 {
 	p.knownMatchingDocs++
 	if item.weight < p.minWeight {
@@ -486,6 +530,7 @@ func (p *ProtoMSet) add(item Result) uint32 {
 }
 
 // replace is ProtoMSet::replace (used by the collapser).
+// replace 即 ProtoMSet::replace（供折叠器使用）。
 func (p *ProtoMSet) replace(oldItem uint32, b Result) {
 	p.results[oldItem] = b
 	if p.minHeap.Len() == 0 {
@@ -500,6 +545,7 @@ func (p *ProtoMSet) replace(oldItem uint32, b Result) {
 }
 
 // SetNewMinWeight is ProtoMSet::set_new_min_weight.
+// SetNewMinWeight 即 ProtoMSet::set_new_min_weight。
 func (p *ProtoMSet) SetNewMinWeight(minWt float64) {
 	if minWt <= p.minWeight {
 		return
@@ -513,6 +559,7 @@ func (p *ProtoMSet) SetNewMinWeight(minWt float64) {
 }
 
 // finalisePercentages is ProtoMSet::finalise_percentages.
+// finalisePercentages 即 ProtoMSet::finalise_percentages。
 func (p *ProtoMSet) finalisePercentages() {
 	if len(p.results) == 0 || p.maxWeight == 0.0 {
 		return
@@ -530,6 +577,7 @@ func (p *ProtoMSet) finalisePercentages() {
 
 // MSet is the result of a match (the fields of Xapian::MSet::Internal the
 // public API exposes).
+// MSet 是匹配的结果（即公开 API 暴露的 Xapian::MSet::Internal 字段）。
 type MSet struct {
 	First                    uint32
 	MatchesLowerBound        uint32
@@ -544,22 +592,26 @@ type MSet struct {
 }
 
 // GetMatchesEstimated is MSet::get_matches_estimated (round_estimate).
+// GetMatchesEstimated 即 MSet::get_matches_estimated（round_estimate）。
 func (m *MSet) GetMatchesEstimated() uint32 {
 	return RoundEstimate(m.MatchesLowerBound, m.MatchesUpperBound, m.MatchesEstimated)
 }
 
 // GetUncollapsedMatchesEstimated is MSet::get_uncollapsed_matches_estimated.
+// GetUncollapsedMatchesEstimated 即 MSet::get_uncollapsed_matches_estimated。
 func (m *MSet) GetUncollapsedMatchesEstimated() uint32 {
 	return RoundEstimate(m.UncollapsedLowerBound, m.UncollapsedUpperBound, m.UncollapsedEstimated)
 }
 
 // finalise is ProtoMSet::finalise (without a match decider).
+// finalise 即 ProtoMSet::finalise（不含匹配决策器）。
 func (p *ProtoMSet) finalise(mdecider bool, locals []*LocalSubMatch, estimates []*EstimateOp, maxItems uint32) *MSet {
 	p.finalisePercentages()
 	var matchesLowerBound, matchesEstimated, matchesUpperBound uint32
 	var uncollapsedLowerBound, uncollapsedEstimated, uncollapsedUpperBound uint32
 	if !p.collapser.Active() && (!p.full() || p.knownMatchingDocs < p.checkAtLeast) {
 		// An untruncated match without collapsing has exact bounds.
+		// 未截断且未折叠的匹配具有精确边界。
 		var m uint32
 		if !p.full() {
 			m = p.size()
@@ -624,6 +676,7 @@ func (p *ProtoMSet) finalise(mdecider bool, locals []*LocalSubMatch, estimates [
 			}
 			if p.collapser.Active() || mdecider {
 				// Clamp the estimate to the range given by the bounds.
+				// 将估计值限制在边界给出的范围内。
 				matchesEstimated = clampU32(matchesEstimated, matchesLowerBound, matchesUpperBound)
 			} else if p.percentThreshold == 0 {
 				if p.knownMatchingDocs > matchesLowerBound {
@@ -661,6 +714,8 @@ func (p *ProtoMSet) finalise(mdecider bool, locals []*LocalSubMatch, estimates [
 			// nth_element over the reversed range puts the best "first"
 			// results at the end of results; erase drops them, leaving
 			// ranks first .. first + maxitems.
+			// 在反转区间上做 nth_element 会把最好的“first”条结果放到
+			// results 末尾；erase 丢弃它们，只留下名次 first .. first + maxitems 的结果。
 			nthElementResult(p.results, int(p.first), p.mcmp)
 			p.results = p.results[p.first:]
 		}
@@ -683,6 +738,8 @@ func (p *ProtoMSet) finalise(mdecider bool, locals []*LocalSubMatch, estimates [
 
 // nthElementResult orders r so that the `nth` results that sort first under
 // mcmp (the best) are in r[:nth]; the caller drops them.
+// nthElementResult 对 r 排序，使按 mcmp 排在最前（最好）的 `nth` 条结果位于
+// r[:nth]；调用方随后丢弃它们。
 func nthElementResult(r []Result, nth int, mcmp MSetCmp) {
 	if nth <= 0 || nth >= len(r) {
 		return
@@ -692,6 +749,8 @@ func nthElementResult(r []Result, nth int, mcmp MSetCmp) {
 
 // calculatePercentages is MSet::Internal::convert_to_percent applied to
 // every result (percent_scale_factor = percent_scale * 100.0).
+// calculatePercentages 对每条结果应用 MSet::Internal::convert_to_percent
+// （percent_scale_factor = percent_scale * 100.0）。
 func (p *ProtoMSet) calculatePercentages() {
 	factor := p.percentScale * 100.0
 	for i := range p.results {
@@ -700,6 +759,7 @@ func (p *ProtoMSet) calculatePercentages() {
 }
 
 // ConvertToPercent exposes MSet::convert_to_percent for a weight.
+// ConvertToPercent 对外暴露 MSet::convert_to_percent，输入是权重。
 func ConvertToPercent(m *MSet, weight float64) int {
 	return convertToPercent(weight, m.PercentScale*100.0)
 }
@@ -708,18 +768,22 @@ func convertToPercent(weight, factor float64) int {
 	var percent int
 	if factor == 0.0 {
 		// For an unweighted search, give all matches 100%.
+		// 对于无权重的搜索，所有匹配都给出 100%。
 		percent = 100
 	} else if weight <= 0.0 {
 		// Some weighting schemes can return zero relevance while matching,
 		// so give such matches 0%.
+		// 有些权重方案在匹配时可能返回零相关度，因此这类匹配给出 0%。
 		percent = 0
 	} else {
 		percent = int(weight*factor + 100.0*2.220446049250313e-16)
 		if percent <= 0 {
 			// Make any non-zero weight give a non-zero percentage.
+			// 让任何非零权重都得到非零百分比。
 			percent = 1
 		} else if percent > 100 {
 			// Make sure we don't ever exceed 100%.
+			// 确保永远不会超过 100%。
 			percent = 100
 		}
 	}
@@ -727,10 +791,13 @@ func convertToPercent(weight, factor float64) int {
 }
 
 // Spy receives every matched document (SpyMaster / MatchSpy).
+// Spy 会收到每个匹配到的文档（SpyMaster / MatchSpy）。
 type Spy func(did uint32, weight float64)
 
 // GetLocalMSet is Matcher::get_local_mset for a database of one or more
 // local shards, without a match decider, key maker, collapser or time limit.
+// GetLocalMSet 即 Matcher::get_local_mset，适用于一个或多个本地分片的数据库，
+// 不带匹配决策器、键生成器、折叠器或时间限制。
 func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, queries []*Query, qlen uint32, rset []uint32, checkAtLeast uint32, collapseKey, collapseMax uint32, percentThreshold int, weightThreshold float64, order DocidOrder, sortKey *uint32, sortBy SortSetting, sortValReverse bool, spies []Spy, mdecider Decider, sorter func(did uint32) string, timeLimit float64) (*MSet, error) {
 	if percentThreshold != 0 && (sortBy == SortVal || sortBy == SortValRel) {
 		return nil, errors.New("xapian: UnimplementedError: Use of a percentage cutoff while sorting primary by value isn't currently supported")
@@ -743,6 +810,8 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 
 	// Weight::Internal::accumulate_stats over the shards, the RSet and the
 	// query's unique terms (Enquire::Internal::get_mset → prepare_match).
+	// 对各分片、RSet 以及查询的唯一词项调用 Weight::Internal::accumulate_stats
+	// （Enquire::Internal::get_mset → prepare_match）。
 	stats := NewWeightStats()
 	var unique []string
 	seen := map[string]bool{}
@@ -792,6 +861,8 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 			// Matcher::get_local_mset: a MatchDecider becomes a DECIDER
 			// estimate node and, when the match will actually run, a
 			// DeciderPostList over the shard's postlist.
+			// Matcher::get_local_mset：MatchDecider 会变成一个 DECIDER 估计节点，
+			// 并且在匹配真正执行时，变成覆盖该分片倒排表的 DeciderPostList。
 			plest.Est = NewEstimateOp1(EstDecider, plest.Est)
 			if checkAtLeast != 0 {
 				plest.Pl = NewDeciderPostList(plest.Pl, plest.Est, mdecider, pltree)
@@ -809,6 +880,7 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 	percentFactor -= 2.220446049250313e-16
 	if maxPossible == 0.0 {
 		// All the weights are zero.
+		// 所有权重均为零。
 		if sb == SortRel {
 			sb = SortDocID
 		} else if sb == SortRelVal || sb == SortValRel {
@@ -819,6 +891,7 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 	}
 	if checkAtLeast == 0 {
 		// Only the estimates are wanted.
+		// 只需要估计值。
 		pltree.DeletePostlists()
 		var lb, est, ub uint32
 		for i, e := range estimates {
@@ -869,6 +942,7 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 			if sorter != nil {
 				// new_item.set_sort_key((*sorter)(doc)): the key maker
 				// sees the document at this docid.
+				// new_item.set_sort_key((*sorter)(doc))：键生成器看到的是该 docid 处的文档。
 				newItem.SetSortKey(sorter(pltree.GetDocID()))
 			} else {
 				newItem.SetSortKey(vsdoc.GetValue(*sortKey))
@@ -889,12 +963,14 @@ func GetLocalMSet(first, maxItems uint32, wtscheme Weight, shards []ShardDB, que
 		}
 	}
 	// ~ValueStreamDocument: the value streams give their block buffers back.
+	// ~ValueStreamDocument：值流归还其块缓冲区。
 	vsdoc.Release()
 	pltree.DeletePostlists()
 	return proto.finalise(mdecider != nil, locals, estimates, maxItems), nil
 }
 
 // collectTerms gathers the query's non-empty leaf terms (gather_terms).
+// collectTerms 收集查询中非空的叶词项（gather_terms）。
 func (q *Query) collectTerms(seen map[string]bool, out *[]string) {
 	if q.Op == QTerm && q.Term != "" && !seen[q.Term] {
 		seen[q.Term] = true
@@ -907,6 +983,8 @@ func (q *Query) collectTerms(seen map[string]bool, out *[]string) {
 
 // shardValueSource opens value streams on the current shard; the
 // PostListTree switches it when the match moves to the next shard.
+// shardValueSource 在当前分片上打开值流；当匹配移动到下一个分片时，
+// PostListTree 会切换它。
 type shardValueSource struct {
 	shards  []ShardDB
 	current int

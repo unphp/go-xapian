@@ -4,6 +4,9 @@
 // Ported from xapian-core 2.2.1: backends/glass/glass_check.cc, glass_dbcheck.cc.
 // consistency checker
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+//
+// 移植自 xapian-core 2.2.1：backends/glass/glass_check.cc、glass_dbcheck.cc。
+// 一致性检查器。
 
 package glass
 
@@ -17,10 +20,13 @@ import (
 )
 
 // CheckOptions controls Check's output.
+// CheckOptions 控制 Check 的输出。
 type CheckOptions struct {
 	// Verbose prints per-table progress and statistics.
+	// Verbose 打印每张表的进度和统计信息。
 	Verbose bool
 	// Out receives the report; nil discards it.
+	// Out 接收报告；为 nil 时丢弃报告。
 	Out io.Writer
 }
 
@@ -29,14 +35,17 @@ type checker struct {
 	errors uint
 	// postings maps each term to its (docid, wdf) list as found in the
 	// postlist table, for the termlist cross-check.
+	// postings 把每个词项映射到倒排表中所见的 (docid, wdf) 列表，用于与词表交叉核对。
 	postings map[string][]PostlistEntry
 	// termDocs maps term -> docids that carry it according to the termlist
 	// table (built in ascending docid order).
+	// termDocs 把词项映射到词表中认为携带该词项的 docid（按 docid 升序构建）。
 	termDocs map[string][]uint32
 	docLens  map[uint32]uint32
 	live     map[uint32]bool
 	wdfMax   uint32
 	// docdataKeyOf maps docdata keys to docids (all docids up to LastDocID).
+	// docdataKeyOf 把 docdata 的键映射到 docid（覆盖直到 LastDocID 的所有 docid）。
 	docdataKeyOf map[string]uint32
 }
 
@@ -60,6 +69,7 @@ func (c *checker) printf(format string, args ...any) {
 // lists, document lengths against the version statistics, positions against
 // termlists, and the value streams against their statistics.  It returns
 // the number of problems found.
+// Check 以只读方式验证 glass 数据库（目录或单文件）的结构与跨表一致性，风格与 Xapian::Database::check / xapian-check 一致：逐块遍历每张表的 B 树，解码倒排表并与词表比较，核对文档长度与版本统计信息、位置与词表、值流与其统计信息。它返回发现的问题数量。
 func Check(path string, opts *CheckOptions) (uint, error) {
 	c := &checker{postings: map[string][]PostlistEntry{}, termDocs: map[string][]uint32{},
 		docLens: map[uint32]uint32{}, live: map[uint32]bool{}}
@@ -106,6 +116,7 @@ func Check(path string, opts *CheckOptions) (uint, error) {
 }
 
 // openForCheck opens every table of a glass database read-only.
+// openForCheck 以只读方式打开 glass 数据库的每张表。
 func openForCheck(path string) ([]*Table, *Version, func(), error) {
 	tables := make([]*Table, NumTables)
 	if IsSingleFile(path) {
@@ -158,6 +169,7 @@ func openForCheck(path string) ([]*Table, *Version, func(), error) {
 // strictly ascending keys inside and across leaves, branch keys that are
 // lower bounds of their children, and block revisions not newer than the
 // version file.
+// checkBTree 遍历从根可达的每个块，并验证 libxapian 的 check_btree 所依赖的不变量：目录格式正确、叶内与跨叶的键严格递增、分支键是其子节点的下界、块修订号不新于版本文件。
 func (c *checker) checkBTree(t *Table, root RootInfo) {
 	c.checkBTreeSkip(t, root, nil)
 }
@@ -165,6 +177,7 @@ func (c *checker) checkBTree(t *Table, root RootInfo) {
 // checkBTreeSkip walks a table; keys for which skip returns true are not
 // counted against the version file's entry count (the postlist table does
 // not count continuation chunks).
+// checkBTreeSkip 遍历表；skip 返回 true 的键不计入版本文件的条目数（倒排表不把延续块计入）。
 func (c *checker) checkBTreeSkip(t *Table, root RootInfo, skip func(key []byte) bool) {
 	seen := map[uint32]bool{}
 	items := 0
@@ -173,6 +186,7 @@ func (c *checker) checkBTreeSkip(t *Table, root RootInfo, skip func(key []byte) 
 	checkBound := func(it leafItem, lo, hi *leafItem, what string, n uint32) bool {
 		// A branch key is a truncated prefix of its child's first key, so the
 		// child's first key may compare equal to the lower bound.
+		// 分支键是其子节点首键的截断前缀，因此子节点首键可能等于该下界。
 		if lo != nil && len(lo.key) > 0 && it.compare(lo.key, lo.comp) < 0 {
 			c.errorf("%s: block %d %s %q is below the branch key %q", t.name, n, what, it.key, lo.key)
 			return false
@@ -228,6 +242,7 @@ func (c *checker) checkBTreeSkip(t *Table, root RootInfo, skip func(key []byte) 
 				}
 				// The structural null-key sentinel sits at the first slot of
 				// the leftmost leaf (the root itself when level 0).
+				// 结构性的空键哨兵位于最左叶的第一个槽位（第 0 层时根块本身就是该叶）。
 				leftmost := lo == nil || len(lo.key) == 0
 				if len(it.key) == 0 && !(leftmost && off == dirStart && it.comp <= 1) {
 					c.errorf("%s: block %d: null key outside the leftmost leaf's first slot", t.name, n)
@@ -240,6 +255,7 @@ func (c *checker) checkBTreeSkip(t *Table, root RootInfo, skip func(key []byte) 
 				}
 				// item_count counts keys, not the components of a
 				// multi-component tag.
+				// item_count 统计的是键，不包括多分量标签（tag）的各个分量。
 				if len(it.key) > 0 && it.firstComponent() && (skip == nil || !skip(it.key)) {
 					items++
 				}
@@ -258,6 +274,7 @@ func (c *checker) checkBTreeSkip(t *Table, root RootInfo, skip func(key []byte) 
 			// A branch key is the shortest prefix of its child's first key
 			// that separates it from the previous child, so it must not be
 			// greater than the child's first key.
+			// 分支键是能把子节点与前一子节点区分开来的、其首键的最短前缀，因此它不能大于子节点的首键。
 			childLo := bound(b.key, b.comp)
 			if !walk(b.block, level-1, childLo, next) {
 				ok = false
@@ -280,6 +297,7 @@ func (c *checker) checkBTreeSkip(t *Table, root RootInfo, skip func(key []byte) 
 
 // isPostlistContinuation reports whether key addresses a continuation chunk
 // of a posting list (term + first docid rather than the term itself).
+// isPostlistContinuation 报告 key 是否指向倒排表的一个延续块（键为词项 + 首个 docid，而不是词项本身）。
 func isPostlistContinuation(key []byte) bool {
 	if len(key) == 0 || key[0] == 0 {
 		return false
@@ -290,6 +308,7 @@ func isPostlistContinuation(key []byte) bool {
 
 // checkPostlists decodes every posting list and verifies chunk headers,
 // ordering and the termfreq/collectionfreq header against the entries.
+// checkPostlists 解码每个倒排表，并核对块头、顺序，以及 termfreq/collectionfreq 头信息与条目是否一致。
 func (c *checker) checkPostlists(t *Table, v *Version) {
 	if t == nil || t.Empty() {
 		return
@@ -300,6 +319,7 @@ func (c *checker) checkPostlists(t *Table, v *Version) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("postlist: %v", err)
 		return
@@ -313,6 +333,7 @@ func (c *checker) checkPostlists(t *Table, v *Version) {
 		}
 		if len(key) > 0 && key[0] == 0 {
 			// doclen list, value streams, value stats, metadata
+			// 文档长度列表、值流、值统计、元数据
 			if key[1] == 0xe0 {
 				c.checkDoclenList(t, v)
 			}
@@ -379,6 +400,7 @@ func (c *checker) checkPostlists(t *Table, v *Version) {
 
 // checkDoclenList verifies the document length list against the version
 // statistics and records the live documents.
+// checkDoclenList 对照版本统计信息验证文档长度列表，并记录存活文档。
 func (c *checker) checkDoclenList(t *Table, v *Version) {
 	pl, err := ReadPostingList(t, "")
 	if err != nil {
@@ -397,6 +419,7 @@ func (c *checker) checkDoclenList(t *Table, v *Version) {
 		total += uint64(e.Wdf)
 		// Version::addDoc uses min_non_zero: empty documents do not lower
 		// the bound.
+		// Version::addDoc 使用 min_non_zero：空文档不会降低下界。
 		if (e.Wdf < min || min == 0) && e.Wdf != 0 {
 			min = e.Wdf
 		}
@@ -426,6 +449,7 @@ func (c *checker) checkDoclenList(t *Table, v *Version) {
 
 // checkTermlists decodes every termlist, checks doclen == sum of wdf, and
 // records which documents carry each term for the posting cross-check.
+// checkTermlists 解码每个词表，检查 doclen 是否等于 wdf 之和，并记录哪些文档携带各个词项，以供倒排表交叉核对。
 func (c *checker) checkTermlists(t *Table, v *Version) {
 	if c.docdataKeyOf == nil {
 		c.docdataKeyOf = map[string]uint32{}
@@ -459,6 +483,7 @@ func (c *checker) checkTermlists(t *Table, v *Version) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("termlist: %v", err)
 		return
@@ -468,6 +493,7 @@ func (c *checker) checkTermlists(t *Table, v *Version) {
 		switch {
 		case len(key) == 0:
 			// Structural null-key sentinel.
+			// 结构性的空键哨兵。
 		case keyOf[key] != 0:
 			did := keyOf[key]
 			seenDocs[did] = true
@@ -481,6 +507,7 @@ func (c *checker) checkTermlists(t *Table, v *Version) {
 			}
 		case key[len(key)-1] == 0 && keyOf[key[:len(key)-1]] != 0:
 			// Used-slots entry: TermlistKey(did) + 0.
+			// 已用槽位条目：TermlistKey(did) + 0。
 			if tag, err := cur.Tag(); err != nil {
 				c.errorf("termlist: document %d used slots: %v", keyOf[key[:len(key)-1]], err)
 			} else {
@@ -500,6 +527,7 @@ func (c *checker) checkTermlists(t *Table, v *Version) {
 		}
 	}
 	// Posting lists must agree with the term lists exactly.
+	// 倒排表必须与词表完全一致。
 	for term, posts := range c.postings {
 		docs := c.termDocs[term]
 		if len(docs) != len(posts) {
@@ -556,6 +584,7 @@ func (c *checker) checkDocdata(t *Table) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("docdata: %v", err)
 		return
@@ -586,6 +615,7 @@ func (c *checker) checkDocdata(t *Table) {
 
 // checkPositions verifies that every position entry belongs to a live
 // document that carries the term, decodes, and is ascending and non-zero.
+// checkPositions 验证每个位置条目都属于携带该词项的存活文档、能够解码，并且位置递增且非零。
 func (c *checker) checkPositions(t *Table) {
 	if t == nil || t.Empty() {
 		return
@@ -596,6 +626,7 @@ func (c *checker) checkPositions(t *Table) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("position: %v", err)
 		return
@@ -639,14 +670,17 @@ func (c *checker) checkPositions(t *Table) {
 }
 
 // decodeSortableDocID reads a pack_uint_preserving_sort value.
+// decodeSortableDocID 读取一个 pack_uint_preserving_sort 值。
 func decodeSortableDocID(key []byte) uint32 {
 	r := NewReader(key)
 	return uint32(r.UintPreservingSort())
 }
 
 // parsePositionKey splits a position key into term and docid.
+// parsePositionKey 把位置键拆分为词项和 docid。
 func parsePositionKey(key []byte) (string, uint32, bool) {
 	// pack_string_preserving_sort(term, last=false) + sortable(did)
+	// pack_string_preserving_sort(term, last=false) 后接 sortable(did)
 	i := 0
 	for i < len(key) {
 		if key[i] == 0 {
@@ -686,6 +720,7 @@ func containsDoc(docs []uint32, did uint32) bool {
 }
 
 // checkValues verifies the value streams and their statistics.
+// checkValues 验证值流及其统计信息。
 func (c *checker) checkValues(postlist, termlist *Table) {
 	if postlist == nil || postlist.Empty() {
 		return
@@ -696,6 +731,7 @@ func (c *checker) checkValues(postlist, termlist *Table) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("postlist: %v", err)
 		return
@@ -770,6 +806,7 @@ func (c *checker) checkSpelling(t *Table) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("spelling: %v", err)
 		return
@@ -800,6 +837,7 @@ func (c *checker) checkSynonyms(t *Table) {
 		return
 	}
 	// Rewind positions before the first item.
+	// 将游标位置重置到第一个条目之前。
 	if err := cur.Next(); err != nil {
 		c.errorf("synonym: %v", err)
 		return
@@ -818,6 +856,7 @@ func (c *checker) checkSynonyms(t *Table) {
 func (c *checker) checkVersionStats(v *Version) {
 	if v.DocCount == 0 && v.LastDocID != 0 && len(c.live) == 0 {
 		// All documents deleted: lastdocid stays, nothing else to check.
+		// 所有文档都已删除：lastdocid 保持不变，无需检查其他内容。
 		return
 	}
 }

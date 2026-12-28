@@ -13,6 +13,16 @@
 // QuerySynonym, QueryMax) and estimate_range_freq / string_frac.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later; see LICENSE and NOTICE.
+// 移植自 xapian-core 2.2.1：api/queryinternal.cc —— QueryWildcard 的模式分析
+// （head/prefix/tail/suffix/min_len/max_len/min_check_len）以及
+// test_prefix_known / test_wildcard_、QueryEditDistance::test，还有各运算符的
+// postlist() / postlist_sub_and_like / postlist_sub_or_like /
+// postlist_sub_bool_or_like / postlist_sub_xor 构建函数（QueryTerm、
+// QueryScaleWeight、QueryValueRange/LE/GE、QueryWildcard、QueryEditDistance、
+// QueryBranch::do_bool_or_like / do_or_like / do_synonym / do_max、
+// QueryAndLike、QueryOr、QueryAndNot、QueryXor、QueryAndMaybe、QueryFilter、
+// QueryWindowed::postlist_windowed、QueryPhrase、QueryNear、QueryEliteSet、
+// QuerySynonym、QueryMax），以及 estimate_range_freq / string_frac。
 
 package matcher
 
@@ -25,6 +35,7 @@ import (
 const maxUTF8Len = 4
 
 // wildcard analysis (QueryWildcard::QueryWildcard).
+// 通配符分析（QueryWildcard::QueryWildcard）。
 type wildcardInfo struct {
 	prefix, suffix              string
 	head, tail                  int
@@ -35,6 +46,8 @@ type wildcardInfo struct {
 // prepareWildcard computes the pattern analysis of a QueryWildcard: pattern
 // is the full term pattern (field prefix already prepended), flags the
 // WILDCARD_PATTERN_* bits.
+// prepareWildcard 计算 QueryWildcard 的模式分析：pattern 是完整的词项模式
+// （已前置字段前缀），flags 是 WILDCARD_PATTERN_* 位。
 func prepareWildcard(pattern string, flags uint32) wildcardInfo {
 	w := wildcardInfo{}
 	if flags == 0 {
@@ -119,6 +132,7 @@ foundSpecial:
 
 // fixedPrefixLen is QueryWildcard::get_fixed_prefix(): the length of the
 // literal head of the pattern.
+// fixedPrefixLen 对应 QueryWildcard::get_fixed_prefix()：模式中字面前缀头部的长度。
 func fixedPrefixLen(q *Query) int {
 	if q.wild.prefix != "" || q.wild.head != 0 || q.wild.maxLen != 0 {
 		return q.wild.fixedPrefixLen
@@ -127,6 +141,7 @@ func fixedPrefixLen(q *Query) int {
 }
 
 // testWildcard is QueryWildcard::test_wildcard_.
+// testWildcard 对应 QueryWildcard::test_wildcard_。
 func (q *Query) testWildcard(candidate string, o, p, i int) bool {
 	pattern := q.Pattern
 	for ; i != q.wild.tail; i++ {
@@ -175,6 +190,7 @@ func (q *Query) testWildcard(candidate string, o, p, i int) bool {
 }
 
 // wildcardTestPrefixKnown is QueryWildcard::test_prefix_known.
+// wildcardTestPrefixKnown 对应 QueryWildcard::test_prefix_known。
 func (q *Query) wildcardTestPrefixKnown(candidate string) bool {
 	if len(candidate) < q.wild.minLen || len(candidate) > q.wild.maxLen {
 		return false
@@ -190,6 +206,8 @@ func (q *Query) wildcardTestPrefixKnown(candidate string) bool {
 
 // editDistanceTest is QueryEditDistance::test: edist + 1 when within the
 // threshold, else 0.
+// editDistanceTest 对应 QueryEditDistance::test：在阈值内返回 edist + 1，
+// 否则返回 0。
 func (q *Query) editDistanceTest(candidate string) int {
 	threshold := int(q.Threshold)
 	edist := editDistanceLimit(q.Pattern, candidate, threshold)
@@ -200,6 +218,7 @@ func (q *Query) editDistanceTest(candidate string) int {
 }
 
 // editDistanceLimit is a bounded Levenshtein distance (edcalc).
+// editDistanceLimit 是有上界的 Levenshtein 距离计算（edcalc）。
 func editDistanceLimit(a, b string, limit int) int {
 	ar, br := []rune(a), []rune(b)
 	if absInt(len(ar)-len(br)) > limit {
@@ -246,6 +265,7 @@ func absInt(n int) int {
 }
 
 // Prepare analyses wildcard / edit-distance nodes (done once per query).
+// Prepare 分析通配符/编辑距离节点（每个查询执行一次）。
 func (q *Query) Prepare() {
 	if q.Op == QWildcard {
 		q.wild = prepareWildcard(q.Pattern, q.WildFlags)
@@ -256,6 +276,7 @@ func (q *Query) Prepare() {
 }
 
 // string_frac is string_frac.
+// stringFrac 对应 string_frac。
 func stringFrac(s string, prefix int) float64 {
 	var r, f float64 = 0, 1.0
 	for i := prefix; i != len(s); i++ {
@@ -266,6 +287,7 @@ func stringFrac(s string, prefix int) float64 {
 }
 
 // estimateRangeFreq is estimate_range_freq.
+// estimateRangeFreq 对应 estimate_range_freq。
 func estimateRangeFreq(lo, hi, begin string, end *string, valueFreq uint32) uint32 {
 	commonPrefixLen := -1
 	for {
@@ -299,8 +321,10 @@ func estimateRangeFreq(lo, hi, begin string, end *string, valueFreq uint32) uint
 }
 
 // ── per-operator builders ─────────────────────────────────────────────────
+// ── 各运算符构建函数 ─────────────────────────────────────────────────────
 
 // postlist is Query::Internal::postlist.
+// postlist 对应 Query::Internal::postlist。
 func (q *Query) postlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) (PostListAndEstimate, error) {
 	switch q.Op {
 	case QTerm:
@@ -375,10 +399,13 @@ func (q *Query) postlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFr
 }
 
 // subAndLike is Query::Internal::postlist_sub_and_like and its overrides.
+// subAndLike 对应 Query::Internal::postlist_sub_and_like 及其重写。
 func (q *Query) subAndLike(ctx *AndContext, qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) bool {
 	if isBranch(q.Op) && len(q.Sub) == 0 {
 		// A branch with no subqueries is MatchNothing (QueryAndLike::done
 		// returns nullptr, which makes the enclosing AND MatchNothing too).
+		// 没有子查询的分支是 MatchNothing（QueryAndLike::done 返回 nullptr，
+		// 这也会使外层 AND 成为 MatchNothing）。
 		return false
 	}
 	switch q.Op {
@@ -429,6 +456,7 @@ func (q *Query) subAndLike(ctx *AndContext, qopt *QueryOptimiser, factor float64
 }
 
 // isBranch reports whether op is a branch operator (QueryBranch).
+// isBranch 报告 op 是否为分支运算符（QueryBranch）。
 func isBranch(op QueryOpK) bool {
 	switch op {
 	case QAnd, QOr, QAndNot, QXor, QAndMaybe, QFilter, QSynonym, QMax, QEliteSet, QNear, QPhrase:
@@ -438,6 +466,7 @@ func isBranch(op QueryOpK) bool {
 }
 
 // subOrLike is Query::Internal::postlist_sub_or_like and its overrides.
+// subOrLike 对应 Query::Internal::postlist_sub_or_like 及其重写。
 func (q *Query) subOrLike(ctx *OrContext, qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs, keepZeroWeight bool) error {
 	switch q.Op {
 	case QOr:
@@ -462,6 +491,7 @@ func (q *Query) subOrLike(ctx *OrContext, qopt *QueryOptimiser, factor float64, 
 }
 
 // subBoolOrLike is Query::Internal::postlist_sub_bool_or_like and QueryOr's.
+// subBoolOrLike 对应 Query::Internal::postlist_sub_bool_or_like 以及 QueryOr 的实现。
 func (q *Query) subBoolOrLike(ctx *OrContext, qopt *QueryOptimiser, termfreqs *TermFreqs) error {
 	switch q.Op {
 	case QOr:
@@ -477,6 +507,7 @@ func (q *Query) subBoolOrLike(ctx *OrContext, qopt *QueryOptimiser, termfreqs *T
 }
 
 // doBoolOrLike is QueryBranch::do_bool_or_like.
+// doBoolOrLike 对应 QueryBranch::do_bool_or_like。
 func (q *Query) doBoolOrLike(ctx *OrContext, qopt *QueryOptimiser, termfreqs *TermFreqs, first int) error {
 	for _, s := range q.Sub[first:] {
 		if err := s.subBoolOrLike(ctx, qopt, termfreqs); err != nil {
@@ -487,6 +518,7 @@ func (q *Query) doBoolOrLike(ctx *OrContext, qopt *QueryOptimiser, termfreqs *Te
 }
 
 // doOrLike is QueryBranch::do_or_like.
+// doOrLike 对应 QueryBranch::do_or_like。
 func (q *Query) doOrLike(ctx *OrContext, qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs, eliteSetSize uint32, first int, keepZeroWeight bool) error {
 	sizeBefore := ctx.size()
 	for _, s := range q.Sub[first:] {
@@ -502,6 +534,7 @@ func (q *Query) doOrLike(ctx *OrContext, qopt *QueryOptimiser, factor float64, t
 }
 
 // doSynonym is QueryBranch::do_synonym.
+// doSynonym 对应 QueryBranch::do_synonym。
 func (q *Query) doSynonym(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) (PostListAndEstimate, error) {
 	ctx := newOrContext(qopt)
 	if factor == 0.0 {
@@ -525,6 +558,7 @@ func (q *Query) doSynonym(qopt *QueryOptimiser, factor float64, termfreqs *TermF
 }
 
 // doMax is QueryBranch::do_max.
+// doMax 对应 QueryBranch::do_max。
 func (q *Query) doMax(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) (PostListAndEstimate, error) {
 	ctx := newOrContext(qopt)
 	if factor == 0.0 {
@@ -540,6 +574,7 @@ func (q *Query) doMax(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs
 }
 
 // postlistWindowed is QueryWindowed::postlist_windowed.
+// postlistWindowed 对应 QueryWindowed::postlist_windowed。
 func (q *Query) postlistWindowed(ctx *AndContext, qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) bool {
 	if !qopt.db.HasPositions() {
 		ctx.shrink(0)
@@ -563,6 +598,7 @@ func (q *Query) postlistWindowed(ctx *AndContext, qopt *QueryOptimiser, factor f
 				break
 			}
 			// The remaining subqueries still count towards total_subqs.
+			// 剩余的子查询仍计入 total_subqs。
 			for _, rest := range q.Sub[i+1:] {
 				p, _ := rest.postlist(qopt, factor, nil)
 				qopt.destroyPostlist(p.Pl)
@@ -579,6 +615,7 @@ func (q *Query) postlistWindowed(ctx *AndContext, qopt *QueryOptimiser, factor f
 
 // valueStatsTermfreqs is the `if (termfreqs) {...}` block shared by the
 // three value operators.
+// valueStatsTermfreqs 是三个 value 运算符共用的 `if (termfreqs) {...}` 代码块。
 func valueStatsTermfreqs(qopt *QueryOptimiser, termfreqs *TermFreqs) {
 	if termfreqs != nil {
 		stats := qopt.localsubmatch.GetStats()
@@ -587,6 +624,7 @@ func valueStatsTermfreqs(qopt *QueryOptimiser, termfreqs *TermFreqs) {
 }
 
 // valueRangePostlist is QueryValueRange::postlist.
+// valueRangePostlist 对应 QueryValueRange::postlist。
 func (q *Query) valueRangePostlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) (PostListAndEstimate, error) {
 	if factor != 0.0 {
 		qopt.incTotalSubqs()
@@ -649,6 +687,7 @@ func (q *Query) valueRangePostlist(qopt *QueryOptimiser, factor float64, termfre
 }
 
 // valueLEPostlist is QueryValueLE::postlist (limit in Begin).
+// valueLEPostlist 对应 QueryValueLE::postlist（上限存放在 Begin）。
 func (q *Query) valueLEPostlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) (PostListAndEstimate, error) {
 	if factor != 0.0 {
 		qopt.incTotalSubqs()
@@ -692,6 +731,7 @@ func (q *Query) valueLEPostlist(qopt *QueryOptimiser, factor float64, termfreqs 
 }
 
 // valueGEPostlist is QueryValueGE::postlist.
+// valueGEPostlist 对应 QueryValueGE::postlist。
 func (q *Query) valueGEPostlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs) (PostListAndEstimate, error) {
 	if factor != 0.0 {
 		qopt.incTotalSubqs()
@@ -745,6 +785,7 @@ func newEstRange(qopt *QueryOptimiser, tfEst, valueFreq uint32) *EstimateOp {
 }
 
 // wildcardPostlist is QueryWildcard::postlist / QueryEditDistance::postlist.
+// wildcardPostlist 对应 QueryWildcard::postlist / QueryEditDistance::postlist。
 func (q *Query) wildcardPostlist(qopt *QueryOptimiser, factor float64, termfreqs *TermFreqs, editDistance bool) (PostListAndEstimate, error) {
 	ctx := newOrContext(qopt)
 	op := q.Combiner
@@ -792,4 +833,5 @@ func (q *Query) wildcardPostlist(qopt *QueryOptimiser, factor float64, termfreqs
 }
 
 // runeLen is the UTF-8 length limit used by the wildcard analysis.
+// runeLen 是通配符分析使用的 UTF-8 长度上限。
 var _ = utf8.RuneLen

@@ -13,6 +13,11 @@ import (
 // block of a newer revision, i.e. DatabaseModifiedError) would otherwise leave
 // the newer block cached for the rest of the snapshot's life, and a later
 // lookup would accept it and parse a different block's contents as a branch.
+// TestFailedBranchReadLeavesNoCacheEntry：读取成功之前，blockFor 不得把
+// 分支块登记到表共享的 branchBlocks 缓存中。缓存查询不会重复修订号检查，
+// 所以一次失败的读取（属于更新修订号的块，即 DatabaseModifiedError）
+// 会让较新的块在快照的整个生命周期内留在缓存中，之后的一次查询
+// 会接受它并把另一个块的内容当作分支来解析。
 func TestFailedBranchReadLeavesNoCacheEntry(t *testing.T) {
 	dir := t.TempDir()
 	block := make([]byte, DefaultBlockSize)
