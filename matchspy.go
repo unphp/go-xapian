@@ -92,7 +92,14 @@ func (s *ValueCountMatchSpy) Match(doc *Document, weight float64) {
 	if s == nil || doc == nil || doc.closed {
 		return
 	}
-	val := doc.values[s.slot]
+	// get_value, not the raw map: a document opened from a glass database
+	// fetches its values lazily, so the map is empty until it is read.
+	// get_value（而不是原始 map）：从 glass 数据库打开的文档惰性取值，
+	// 在读取之前 map 为空。
+	val, err := doc.Value(s.slot)
+	if err != nil {
+		val = ""
+	}
 	s.mu.Lock()
 	s.total++
 	if val != "" {

@@ -530,7 +530,12 @@ func (gs *glassStorage) doclenList() (pl *glass.PostList, err error) {
 				}
 			}
 		}()
-		gs.doclenPl = glass.OpenPostList(gs.tables[glass.Postlist], gs.tables[glass.Position], "")
+		// The cached list lives as long as the database: a match spy may
+		// fetch a document while a match is in progress, and that match's
+		// EndMatch must not release this list.
+		// 该缓存列表与数据库同生命周期：匹配 spy 可能在匹配进行中取文档，
+		// 那次匹配的 EndMatch 不得释放本列表。
+		gs.doclenPl = glass.OpenPostListPersistent(gs.tables[glass.Postlist], gs.tables[glass.Position], "")
 	}
 	return gs.doclenPl, nil
 }
