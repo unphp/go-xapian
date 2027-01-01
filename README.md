@@ -2,21 +2,21 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A **pure-Go, cgo-free reimplementation** of the [../cgo-xapian](../cgo-xapian) Xapian search-engine binding (the directory was named `go-xapian-pure` until 2026-12-27). The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
+A **pure-Go, cgo-free reimplementation** of the [cgo-xapian](https://github.com/unphp/cgo-xapian) Xapian search-engine binding. The original module's exported API is kept intact, and additional Xapian features — spelling suggestions, synonym tables, ESet/query expansion and value facets, multi-database sharding, and a remote backend — are implemented in Go as well. Everything below the API — storage engine, query parser, BM25 evaluator, Porter2 stemmer, sortable value codecs — has **zero third-party dependencies and zero C/C++ toolchain requirements**.
 
-- **Module path:** `github.com/unphp/go-xapian` (same as the cgo version; switch a consumer's `replace` directive to this directory and no import or call site changes)
+- **Module path:** `github.com/unphp/go-xapian` (the cgo original is now `github.com/unphp/cgo-xapian`). To migrate from the cgo version, change the import path to this module (or point a local `replace` at this directory); the public API is unchanged. A plain `Open` still works for reading (it detects glass); the cgo version's `OpenWritable`/`Create` operate on glass, but here they default to the package's own format, so use `OpenWritableGlass`/`CreateGlass` for glass databases.
 - **Usage guide (Chinese):** [USAGE.zh-CN.md](USAGE.zh-CN.md) — method-by-method integration guide with complete examples.
 - **Licence:** **GPL-3.0-or-later** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). This module uses no cgo and links no libxapian. Parts of it are **line-by-line Go ports** of libxapian 2.2.1 (the glass format and B-tree, the glass read cursors, the query parser, the matcher, the wire protocol, BM25 weighting, ESet, spelling, sortable serialisation — the list is in [NOTICE](NOTICE)); the self-contained on-disk format is an original implementation. The ports make the whole a derivative work, so it carries the GPL; see the Licence section below. Each source file's header says which of the two it is.
 
 
 ## Relationship to the cgo original
 
-| | `../cgo-xapian` (untouched) | `go-xapian` (this directory) |
+| | [cgo-xapian](https://github.com/unphp/cgo-xapian) (untouched) | `go-xapian` (this directory) |
 |---|---|---|
 | Implementation | cgo + C++ shim + libxapian.so + libstdc++ | pure Go |
 | Build | g++, Xapian headers/libs, rpath, LD_LIBRARY_PATH | `CGO_ENABLED=0 go build ./...` |
 | On-disk format | Xapian glass (`*.glass`) | own format by default; glass read/write via `OpenGlass`/`CreateGlass` |
-| Public API | `github.com/unphp/go-xapian` | original API kept (drop-in), plus spelling/synonyms/ESet/sharding/remote |
+| Public API | `github.com/unphp/cgo-xapian` | original API kept (import path changes), plus spelling/synonyms/ESet/sharding/remote |
 | Portability | toolchain-bound Linux builds | verified: linux/amd64, linux/arm64, windows/amd64, darwin/arm64, freebsd/amd64 |
 
 > Databases created with `OpenWritable`/`Create` use this package's own format (not glass). Glass databases — including existing ones — are opened with `OpenGlass`/`Open` and written with `CreateGlass`/`OpenWritableGlass`; see *Differences from the original Xapian*, item 2.
@@ -152,7 +152,7 @@ the OR top-20 query is within ~10% (9.4 ms vs 8.7 ms).
 A production consumer (a PHP search service ported to Go; Chinese product
 search with wildcards, prefix filters, value-slot ordering, pagination and
 one-commit-per-document upserts) was built twice from the same source with
-only the `replace` directive changed: once against `../cgo-xapian`
+only the dependency switched: once against [cgo-xapian](https://github.com/unphp/cgo-xapian)
 (libxapian 2.2.1), once against this module.  Both read the **same glass
 database files** (86,602 documents); every query's result ids, error and
 `total` agree (596 real queries), and every database the Go build writes
@@ -273,7 +273,7 @@ It contains Go ports of parts of libxapian 2.2.1 (GPL-2.0-or-later) and is there
 
 A program that compiles this library in and is distributed must be licensed as a whole under GPL-compatible terms; running it server-side without distributing binaries is not subject to this.
 
-## Differences from the original Xapian (`../cgo-xapian`)
+## Differences from the original Xapian ([cgo-xapian](https://github.com/unphp/cgo-xapian))
 
 The original wraps libxapian 2.2.1, so it inherits everything that library
 does.  This is the complete, current gap list.  "Verified" means checked by
